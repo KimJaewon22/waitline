@@ -21,6 +21,7 @@ from contracts.tool_specs import (
 )
 
 from .data import get_data_source
+from .impact import impact_related
 from .options import evaluate_option
 from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
 
@@ -124,9 +125,34 @@ def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
 
 
 def calc_impact(args: ReservationIdIn) -> ImpactOut:
-    """참석·조건 변경이 같은 여행 예약에 주는 영향 계산  (관련: T11, T12, T13, T18)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("calc_impact")
+    """참석·조건 변경이 같은 여행 예약에 주는 영향 계산  (관련: T11, T12, T13, T18)
+
+    같은 trip_id 의 예약만 대상이다. 호출자가 접근할 수 없는 예약은 목록·문구에서 뺀다.
+    """
+    r, code = _load(args.actor_id, args.reservation_id)
+    if r is None:
+        return _fail(ImpactOut, "calc_impact", args, code)
+    ds = get_data_source()
+    trip = ds.trip_reservations(r.trip_id) if r.trip_id else []
+    visible = [x for x in trip if ds.can_access(args.actor_id, x)]
+    atts = ds.trip_attendances(r.trip_id) if r.trip_id else []
+    conds = ds.trip_conditions(r.trip_id) if r.trip_id else []
+    imp = impact_related(r, visible, atts, conds, buffer_minutes=ds.buffer_minutes)
+    by_id = {x.id: x for x in visible + [r]}
+    lines = []
+    for it in imp.items:
+        d = it.report.get(DecisionKind.KEEP) or it.report.get(DecisionKind.CANCEL)
+        when = (f" (권장 {d.last_wait_at.strftime('%m/%d %H:%M')}, 마감 {d.deadline_at.strftime('%m/%d %H:%M')})"
+                if d.last_wait_at and d.deadline_at else "")
+        lines.append(f"{it.reservation_id} {it.name}: {it.outcome}{when}")
+    rec = ExecutionRecord(
+        tool="calc_impact", input_summary=f"reservation_id={r.id} trip_id={r.trip_id}", ok=True,
+        after={"items": [i.model_dump(mode="json") for i in imp.items]},
+        sources=[by_id[i.reservation_id].source for i in imp.items], actor_id=args.actor_id)
+    return ImpactOut(ok=True, conditions_met=imp.conditions_met, headcount_yes=imp.headcount_yes,
+                     headcount_pending=imp.headcount_pending,
+                     affected_reservation_ids=[i.reservation_id for i in imp.items],
+                     recommendation=" / ".join(lines), record=rec)
 
 
 def calc_travel_feasibility(args: TravelFeasibilityIn) -> TravelFeasibilityOut:
