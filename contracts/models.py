@@ -72,6 +72,7 @@ class AddPersonRule(KstModel):
     guaranteed_until: datetime
     extra_fee_krw: int = Field(ge=0)  # 추가 1인당 요금
     requires_availability: bool = False  # 잔여 수량 있을 때만 가능
+    max_extra_persons: Optional[int] = Field(default=None, ge=1)  # 보장되는 추가 인원 수 (None=자료에 없음)
 
 
 class Policy(KstModel):

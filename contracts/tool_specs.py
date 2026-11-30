@@ -187,23 +187,42 @@ class LastWaitIn(Actor):
     reservation_id: str
 
 
-class LastWaitOut(ToolResult):
+class DecisionDeadline(BaseModel):
+    """결정 항목(취소·인원 추가·유지)별 기한. 가장 빠른 기한 하나를 모든 항목에 쓰지 않는다 (T12)."""
+    kind: str  # "cancel" | "add_person" | "keep"
+    label: str
+    status: str
+    deadline_at: Optional[datetime] = None  # 실제 마감
     last_wait_at: Optional[datetime] = None  # 권장 처리 시각
+    depends_on: List[str] = []
+    missing_info: List[str] = []  # 확인할 항목
+    reasoning: List[str] = []
+
+
+class LastWaitOut(ToolResult):
+    decisions: List[DecisionDeadline] = []  # 결정 항목별 기한
+    last_wait_at: Optional[datetime] = None  # 대표값: 취소 결정의 권장 처리 시각
     deadline_at: Optional[datetime] = None  # 실제 마감
     applied_tier: Optional[FeeTier] = None
     buffer_minutes: int = 30
     reasoning: List[str] = []
 
 
+class CostOperation(str, Enum):
+    CANCEL = "cancel"  # Policy.cancel 구간 사용
+    CHANGE = "change"  # Policy.change 구간 사용
+
+
 class CostIn(Actor):
     reservation_id: str
     at: Optional[datetime] = None  # 기본: clock.now()
+    operation: CostOperation = CostOperation.CANCEL
 
 
 class CostOut(ToolResult):
     fee_krw: int = 0
-    refund_krw: int = 0
-    per_person_krw: int = 0
+    refund_krw: Optional[int] = None  # 금액·규정이 없으면 None (0 으로 대체 금지)
+    per_person_krw: Optional[int] = None  # 금액·인원이 없으면 None
 
 
 class OptionKind(str, Enum):
