@@ -12,6 +12,7 @@ from contracts.tool_specs import (
     CostOut,
     ErrorCode,
     ImpactOut,
+    DecisionDeadline,
     LastWaitIn,
     LastWaitOut,
     OptionResult,
@@ -24,7 +25,7 @@ from .data import get_data_source
 from .impact import impact_related
 from .travel import check_travel
 from .options import evaluate_option
-from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
+from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, fee_at
 
 
 def _in_scope(ds, r, actor_id: str, room_id=None) -> bool:
@@ -61,8 +62,7 @@ def report_for(reservation, ds=None, now=None) -> DeadlineReport:
 def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
     """결정 항목별 실제 마감·권장 처리 시각 계산  (관련: T12, T13, T15, T16, T17)
 
-    LastWaitOut 은 값 하나만 담을 수 있어 취소 결정의 기한을 대표값으로 돌려주고,
-    모든 결정 항목의 기한은 reasoning 과 record.after 에 항목별로 싣는다.
+    결정 항목별 기한은 decisions 에 싣고, last_wait_at·deadline_at 은 취소 결정의 값을 대표값으로 돌려준다.
     """
     r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
@@ -78,7 +78,11 @@ def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
                           ok=True, after=after, sources=[r.source], actor_id=args.actor_id)
     missing = [m for d in report.decisions for m in d.missing_info]
     return LastWaitOut(
-        ok=True, last_wait_at=cancel.last_wait_at, deadline_at=cancel.deadline_at,
+        ok=True, decisions=[DecisionDeadline(
+            kind=d.kind.value, label=d.label, status=d.status.value, deadline_at=d.deadline_at,
+            last_wait_at=d.last_wait_at, depends_on=d.depends_on, missing_info=d.missing_info,
+            reasoning=d.reasoning) for d in report.decisions],
+        last_wait_at=cancel.last_wait_at, deadline_at=cancel.deadline_at,
         applied_tier=cancel.applied_tier, buffer_minutes=report.buffer_minutes,
         reasoning=reasoning + ([f"확인 필요: {', '.join(missing)}"] if missing else []), record=rec)
 
@@ -89,20 +93,21 @@ def calc_cost(args: CostIn) -> CostOut:
     if r is None:
         return _fail(CostOut, "calc_cost", args, code)
     at = clock.to_kst(args.at) if args.at else clock.now()
-    fee = cancel_fee_at(r, at)
+    op = args.operation.value
+    label = "변경" if op == "change" else "취소"
+    fee = fee_at(r, at, op)
+    summary = f"reservation_id={r.id} at={at.isoformat()} operation={op}"
     if fee is None:
-        msg = "해당 시점의 취소 수수료 규정이 없어 비용을 계산할 수 없다(확인 필요: 취소 규정)."
+        msg = f"해당 시점의 {label} 수수료 규정이 없어 비용을 계산할 수 없다(확인 필요: {label} 규정)."
         return CostOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO, record=ExecutionRecord(
-            tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
-            ok=False, error=msg, actor_id=args.actor_id))
-    # CostOut 은 int 라 미상을 None 으로 못 담는다: 0 은 '모름'이며 record.after.unknown 에 표시한다.
-    unknown = [k for k, v in (("refund_krw", r.amount_krw), ("per_person_krw",
-               r.amount_krw if r.party_size else None)) if v is None]
-    refund = (r.amount_krw - fee) if r.amount_krw is not None else 0
-    per = (r.amount_krw // r.party_size) if (r.amount_krw is not None and r.party_size) else 0
-    return CostOut(ok=True, fee_krw=fee, refund_krw=max(refund, 0), per_person_krw=per,
-                   record=ExecutionRecord(tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
-                                          ok=True, after={"fee_krw": fee, "unknown": unknown}, sources=[r.source],
+            tool="calc_cost", input_summary=summary, ok=False, error=msg, actor_id=args.actor_id))
+    # 금액·인원이 없으면 0 이 아니라 None (미상)
+    refund = max(r.amount_krw - fee, 0) if r.amount_krw is not None else None
+    per = r.amount_krw // r.party_size if (r.amount_krw is not None and r.party_size) else None
+    unknown = [k for k, v in (("refund_krw", refund), ("per_person_krw", per)) if v is None]
+    return CostOut(ok=True, fee_krw=fee, refund_krw=refund, per_person_krw=per,
+                   record=ExecutionRecord(tool="calc_cost", input_summary=summary, ok=True,
+                                          after={"fee_krw": fee, "unknown": unknown}, sources=[r.source],
                                           actor_id=args.actor_id))
 
 

@@ -261,9 +261,14 @@ def resolve_relative_deadline(expr: str, reference_date: Optional[date]) -> Rela
     return RelativeDeadline(resolved_date=reference_date + timedelta(days=_REL_DAYS[key]))
 
 
-def cancel_fee_at(r: Reservation, at: datetime) -> Optional[int]:
-    """at 시점에 취소하면 드는 수수료. 규정이 없거나 등록된 구간이 모두 지났으면 None(값을 만들지 않는다)."""
+def fee_at(r: Reservation, at: datetime, operation: str = "cancel") -> Optional[int]:
+    """at 시점에 취소(또는 변경)하면 드는 수수료. 규정이 없거나 등록된 구간이 모두 지났으면 None(값을 만들지 않는다)."""
     if not r.policy.registered:
         return None
-    tier = active_tier(r.policy.cancel, at)
+    tiers = r.policy.change if operation == "change" else r.policy.cancel
+    tier = active_tier(tiers, at)
     return tier.fee_krw if tier else None
+
+
+def cancel_fee_at(r: Reservation, at: datetime) -> Optional[int]:
+    return fee_at(r, at, "cancel")

@@ -46,6 +46,10 @@ def evaluate_option(r: Reservation, opt: OptionSpec, now: Optional[datetime] = N
         if now >= rule.guaranteed_until:
             return None, [f"인원 추가 가능 여부(보장 기한 {rule.guaranteed_until.strftime('%m/%d %H:%M')} 경과)"]
         extra = n - r.party_size
+        if rule.max_extra_persons is None:
+            return None, ["추가 가능한 인원 한도"]
+        if extra > rule.max_extra_persons:
+            return None, [f"{rule.max_extra_persons}명을 넘는 추가 인원({extra}명) 가능 여부"]
         total = r.amount_krw + extra * rule.extra_fee_krw
         note = f"{extra}명 추가 × {rule.extra_fee_krw:,}원 (예상, {rule.guaranteed_until.strftime('%m/%d %H:%M')}까지 보장)"
     else:

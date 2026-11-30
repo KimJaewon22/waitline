@@ -76,3 +76,11 @@ def test_T12_group_room_scope(ds):
     out = calc_last_wait(LastWaitIn(actor_id=seed.USER, room_id="G01", reservation_id="R05"))
     assert not out.ok and out.error_code.value == "permission_denied"
     assert calc_last_wait(LastWaitIn(actor_id=seed.USER, reservation_id="R05")).ok  # 개인 채팅은 전체
+
+
+def test_T12_last_wait_output_has_decisions_field(ds):
+    out = calc_last_wait(LastWaitIn(actor_id=seed.USER, reservation_id="R01"))
+    by = {d.kind: d for d in out.decisions}
+    assert set(by) == {"cancel", "add_person", "keep"}
+    assert by["add_person"].last_wait_at == kst(12, 11, 14, 30)
+    assert by["cancel"].last_wait_at == out.last_wait_at == kst(12, 10, 17, 30)
