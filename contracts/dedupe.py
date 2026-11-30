@@ -7,6 +7,7 @@ ToolResult.deduplicated=True 로 표시한다.
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime
 from typing import Optional
 
@@ -14,7 +15,8 @@ from .clock import to_kst
 
 
 def make_key(kind: str, *parts: object) -> str:
-    raw = "|".join("" if p is None else str(p) for p in (kind, *parts))
+    # 구분자 충돌(값에 '|' 포함)을 막기 위해 구조화(JSON 배열)로 직렬화한다
+    raw = json.dumps([kind, *("" if p is None else str(p) for p in parts)], ensure_ascii=False)
     return f"{kind}:{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:20]}"
 
 

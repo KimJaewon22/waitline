@@ -22,8 +22,8 @@
 | `get_attendance` | 참석·조건 | TripIdIn: trip_id | AttendanceOut: attendances | 팀원2 | T11, T12, T13, T20 |
 | `set_condition` | 참석·조건 | SetConditionIn: trip_id, kind, params? | ConditionOut: conditions | 팀원2 | T13 |
 | `get_conditions` | 참석·조건 | TripIdIn: trip_id | ConditionOut: conditions | 팀원2 | T12, T13 |
-| `calc_last_wait` | 결정 계산 | LastWaitIn: reservation_id | LastWaitOut: last_wait_at, deadline_at, applied_tier, buffer_minutes, reasoning | 팀장 | T12, T13, T15, T16, T17 |
-| `calc_cost` | 결정 계산 | CostIn: reservation_id, at? | CostOut: fee_krw, refund_krw, per_person_krw | 팀장 | T14, T15 |
+| `calc_last_wait` | 결정 계산 | LastWaitIn: reservation_id | LastWaitOut: decisions, last_wait_at, deadline_at, applied_tier, buffer_minutes, reasoning | 팀장 | T12, T13, T15, T16, T17 |
+| `calc_cost` | 결정 계산 | CostIn: reservation_id, at?, operation? | CostOut: fee_krw, refund_krw, per_person_krw | 팀장 | T14, T15 |
 | `compare_options` | 결정 계산 | CompareOptionsIn: reservation_id, options | CompareOptionsOut: results | 팀장 | T14 |
 | `calc_impact` | 결정 계산 | ReservationIdIn: reservation_id | ImpactOut: conditions_met, headcount_yes, headcount_pending, affected_reservation_ids, recommendation | 팀장 | T11, T12, T13, T18 |
 | `calc_travel_feasibility` | 결정 계산 | TravelFeasibilityIn: reservation_id, origin, arrival_at | TravelFeasibilityOut: expected_arrival, arrival_deadline, margin_minutes, feasible, missing_info, travel_source | 팀장 | T23, T24 |
