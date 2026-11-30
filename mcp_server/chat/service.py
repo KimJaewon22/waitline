@@ -112,6 +112,9 @@ class DemoState:
         with self.lock:
             clock.set_now(at)
             try:
+                if self.store_mode == "team":
+                    # A separately running scheduler process follows the same test time.
+                    db.save_clock_override(clock.now())
                 scheduler.tick()
                 ran, message = True, "시각을 변경하고 스케줄러에서 대기 작업을 확인했습니다."
             except NotImplementedError:
@@ -136,7 +139,11 @@ class DemoState:
                 recommended = content.get("recommended_at")
                 fmt = lambda value: datetime.fromisoformat(value).strftime("%m/%d %H:%M")
                 if content["status"] == "free_cancellation_ended":
-                    text = f"답변이 아직 없습니다. 무료 취소 마감 {fmt(deadline)}이 지났습니다. 현재 조건을 확인해 주세요."
+                    text = f"답변이 아직 없습니다. 무료 취소 마감 {fmt(deadline)}이 지났습니다."
+                    fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
+                    if fee is not None and until:
+                        text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
+                    text += " 현재 조건을 확인해 주세요."
                 elif deadline and recommended:
                     text = f"답변이 아직 없습니다. 처리 권장 {fmt(recommended)}, 실제 마감 {fmt(deadline)}입니다."
                 else:
