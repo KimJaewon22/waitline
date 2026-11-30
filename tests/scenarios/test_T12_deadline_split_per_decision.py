@@ -57,3 +57,22 @@ def test_T12_no_access_reveals_nothing(ds):
     out = calc_last_wait(LastWaitIn(actor_id=seed.COLLEAGUE, reservation_id="R01"))
     assert not out.ok and out.error_code.value == "permission_denied"
     assert out.last_wait_at is None and out.reasoning == []
+
+
+def test_T12_add_person_needs_every_reply_time(ds):
+    ds.attendances.append(ds.attendances[2].model_copy(update={"user_id": "u_x", "expected_reply_at": None}))
+    _set_minsu_reply(ds, kst(12, 11, 11, 0))
+    add = report_for(ds.get_reservation("R01"), ds).get(DecisionKind.ADD_PERSON)
+    assert add.status == DecisionStatus.MISSING_INFO
+
+
+def test_T12_stricter_min_headcount_wins(ds):
+    ds.conditions[0].params["min_headcount"] = 4
+    keep = report_for(ds.get_reservation("R02"), ds).get(DecisionKind.KEEP)
+    assert keep.status == DecisionStatus.CONDITION_UNMET  # 확정 2 + 미정 1 < 4
+
+
+def test_T12_group_room_scope(ds):
+    out = calc_last_wait(LastWaitIn(actor_id=seed.USER, room_id="G01", reservation_id="R05"))
+    assert not out.ok and out.error_code.value == "permission_denied"
+    assert calc_last_wait(LastWaitIn(actor_id=seed.USER, reservation_id="R05")).ok  # 개인 채팅은 전체

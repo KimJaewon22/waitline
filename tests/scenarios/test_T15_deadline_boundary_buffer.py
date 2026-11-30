@@ -43,3 +43,13 @@ def test_T15_buffer_15_minutes(ds):
     assert d.last_wait_at == kst(12, 10, 17, 45)  # 권장 시각
     assert d.deadline_at == kst(12, 10, 18, 0)  # 실제 마감은 그대로
     assert d.buffer_minutes == 15
+
+
+def test_T15_no_wait_after_cutoff_even_if_reply_is_early(ds):
+    from contracts.tool_specs import CostIn  # noqa: F401
+    for a in ds.attendances:
+        if a.user_id == seed.MINSU:
+            a.expected_reply_at = kst(12, 10, 16, 30)
+    clock.set_now(kst(12, 11, 18, 30))  # 모든 취소 구간 종료 후
+    keep = report_for(ds.get_reservation("R02"), ds).get(DecisionKind.KEEP)
+    assert keep.status != DecisionStatus.WAIT_OK

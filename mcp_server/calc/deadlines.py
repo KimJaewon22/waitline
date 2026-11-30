@@ -125,7 +125,7 @@ def _add_person_decision(r: Reservation, now: datetime, buffer: int,
     reasoning = [f"인원 추가 보장 {_fmt(deadline)}까지(1인 {rule.extra_fee_krw:,}원)."
                  f" 권장 처리 {_fmt(last_wait)} (여유 {buffer}분)."]
     replies = [a.expected_reply_at for a in pending if a.expected_reply_at]
-    reply_at = max(replies) if replies else None
+    reply_at = max(replies) if len(replies) == len(pending) and replies else None
     depends = [a.user_id for a in pending]
     if depends and not passed:
         if reply_at is None:
@@ -133,12 +133,15 @@ def _add_person_decision(r: Reservation, now: datetime, buffer: int,
                 kind=DecisionKind.ADD_PERSON, label="인원 추가", status=DecisionStatus.MISSING_INFO,
                 deadline_at=deadline, last_wait_at=last_wait, buffer_minutes=buffer,
                 recommended_reached=reached, depends_on=depends,
-                missing_info=["미정 참석자의 답변 예정 시각"], reasoning=reasoning)
-        status = (DecisionStatus.WAIT_OK if reply_at <= last_wait
-                  else DecisionStatus.REPLY_TIME_ADJUST)
-        reasoning.append(f"미정 참석자 답변 예정 {_fmt(reply_at)} → "
-                         + ("권장 시각 이전이라 기다려도 된다." if status == DecisionStatus.WAIT_OK
-                            else "권장 시각을 넘어 답변 시각 조정이 필요하다."))
+                missing_info=["미정 참석자 전원의 답변 예정 시각"], reasoning=reasoning)
+        if reached or reply_at > last_wait:
+            status = DecisionStatus.REPLY_TIME_ADJUST
+            reasoning.append(f"미정 참석자 답변 예정 {_fmt(reply_at)}, 권장 시각 "
+                             + ("에 이미 도달해 더 기다리지 않는다." if reached
+                                else "을 넘어 답변 시각 조정이 필요하다."))
+        else:
+            status = DecisionStatus.WAIT_OK
+            reasoning.append(f"미정 참석자 답변 예정 {_fmt(reply_at)} → 권장 시각 이전이라 기다려도 된다.")
     return Decision(
         kind=DecisionKind.ADD_PERSON, label="인원 추가", status=status,
         deadline_at=deadline, last_wait_at=last_wait, buffer_minutes=buffer,
@@ -147,11 +150,11 @@ def _add_person_decision(r: Reservation, now: datetime, buffer: int,
 
 
 def effective_min_headcount(r: Reservation, conditions: List[Condition]) -> Optional[int]:
-    """예약 자체의 실제 참여 최소 인원이 있으면 그것, 없으면 여행 진행 조건의 최소 인원."""
-    if r.min_participants is not None:
-        return r.min_participants
+    """예약(업체) 최소 인원과 여행 진행 조건의 최소 인원 중 더 엄격한 값."""
     mins = [int(c.params["min_headcount"]) for c in conditions
             if c.kind == ConditionKind.MIN_HEADCOUNT and "min_headcount" in c.params]
+    if r.min_participants is not None:
+        mins.append(r.min_participants)
     return max(mins) if mins else None
 
 
@@ -209,10 +212,11 @@ def _keep_decision(r: Reservation, now: datetime, buffer: int, cancel: Decision,
         return Decision(status=DecisionStatus.MISSING_INFO, depends_on=depends,
                         missing_info=["답을 기다리는 참석자의 답변 예정 시각"], reasoning=reasoning, **base)
     reply_at = max(replies)
-    ok = reply_at <= cancel.last_wait_at  # type: ignore[operator]
+    ok = (not cancel.recommended_reached) and reply_at <= cancel.last_wait_at  # type: ignore[operator]
     reasoning.append(f"답변 예정 {_fmt(reply_at)}, 이 결정의 권장 처리 {_fmt(cancel.last_wait_at)}"  # type: ignore[arg-type]
                      f" (실제 마감 {_fmt(cancel.deadline_at)}).")
     reasoning.append("답변을 기다려도 된다." if ok else
+                     "권장 처리 시각에 이미 도달해 더 기다리지 않는다." if cancel.recommended_reached else
                      f"{_fmt(cancel.last_wait_at)} 전 결정이 필요하다. 답변 시각 조정이 필요하다.")  # type: ignore[arg-type]
     return Decision(status=DecisionStatus.WAIT_OK if ok else DecisionStatus.REPLY_TIME_ADJUST,
                     depends_on=depends, reply_expected_at=reply_at, reasoning=reasoning, **base)

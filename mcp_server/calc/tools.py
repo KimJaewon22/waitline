@@ -27,11 +27,18 @@ from .options import evaluate_option
 from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
 
 
-def _load(actor_id: str, reservation_id: str):
+def _in_scope(ds, r, actor_id: str, room_id=None) -> bool:
+    """접근 권한 + (단체 채팅이면) 요청한 방의 예약만. 개인 채팅(room_id 없음)은 접근 가능한 전체."""
+    if not ds.can_access(actor_id, r):
+        return False
+    return room_id is None or (r.location.room_id == room_id)
+
+
+def _load(actor_id: str, reservation_id: str, room_id=None):
     """권한·존재 검사. 없는 예약과 접근 불가 예약을 구분하지 않는다(존재 여부 비노출, T26)."""
     ds = get_data_source()
     r = ds.get_reservation(reservation_id)
-    if r is None or not ds.can_access(actor_id, r):
+    if r is None or not _in_scope(ds, r, actor_id, room_id):
         return None, ErrorCode.PERMISSION_DENIED
     return r, None
 
@@ -57,7 +64,7 @@ def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
     LastWaitOut 은 값 하나만 담을 수 있어 취소 결정의 기한을 대표값으로 돌려주고,
     모든 결정 항목의 기한은 reasoning 과 record.after 에 항목별로 싣는다.
     """
-    r, code = _load(args.actor_id, args.reservation_id)
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
         return _fail(LastWaitOut, "calc_last_wait", args, code)
     ds = get_data_source()
@@ -78,7 +85,7 @@ def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
 
 def calc_cost(args: CostIn) -> CostOut:
     """특정 시점의 취소·변경 비용 계산  (관련: T14, T15)"""
-    r, code = _load(args.actor_id, args.reservation_id)
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
         return _fail(CostOut, "calc_cost", args, code)
     at = clock.to_kst(args.at) if args.at else clock.now()
@@ -88,11 +95,14 @@ def calc_cost(args: CostIn) -> CostOut:
         return CostOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO, record=ExecutionRecord(
             tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
             ok=False, error=msg, actor_id=args.actor_id))
+    # CostOut 은 int 라 미상을 None 으로 못 담는다: 0 은 '모름'이며 record.after.unknown 에 표시한다.
+    unknown = [k for k, v in (("refund_krw", r.amount_krw), ("per_person_krw",
+               r.amount_krw if r.party_size else None)) if v is None]
     refund = (r.amount_krw - fee) if r.amount_krw is not None else 0
     per = (r.amount_krw // r.party_size) if (r.amount_krw is not None and r.party_size) else 0
     return CostOut(ok=True, fee_krw=fee, refund_krw=max(refund, 0), per_person_krw=per,
                    record=ExecutionRecord(tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
-                                          ok=True, after={"fee_krw": fee}, sources=[r.source],
+                                          ok=True, after={"fee_krw": fee, "unknown": unknown}, sources=[r.source],
                                           actor_id=args.actor_id))
 
 
@@ -101,7 +111,7 @@ def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
 
     계산할 수 없는 선택지는 결과에서 빼고 ok=False(MISSING_INFO)와 확인할 항목을 돌려준다.
     """
-    r, code = _load(args.actor_id, args.reservation_id)
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
         return _fail(CompareOptionsOut, "compare_options", args, code)
     now = clock.now()
@@ -130,12 +140,12 @@ def calc_impact(args: ReservationIdIn) -> ImpactOut:
 
     같은 trip_id 의 예약만 대상이다. 호출자가 접근할 수 없는 예약은 목록·문구에서 뺀다.
     """
-    r, code = _load(args.actor_id, args.reservation_id)
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
         return _fail(ImpactOut, "calc_impact", args, code)
     ds = get_data_source()
     trip = ds.trip_reservations(r.trip_id) if r.trip_id else []
-    visible = [x for x in trip if ds.can_access(args.actor_id, x)]
+    visible = [x for x in trip if _in_scope(ds, x, args.actor_id, args.room_id)]
     atts = ds.trip_attendances(r.trip_id) if r.trip_id else []
     conds = ds.trip_conditions(r.trip_id) if r.trip_id else []
     imp = impact_related(r, visible, atts, conds, buffer_minutes=ds.buffer_minutes)
@@ -162,7 +172,7 @@ def calc_travel_feasibility(args: TravelFeasibilityIn) -> TravelFeasibilityOut:
     이동 시간·허용 도착 시각이 없으면 0분 등으로 대체하지 않고 feasible=None, MISSING_INFO 로 답한다.
     제안 문구와 계산 근거는 record.after 에 싣는다(출력 스키마에 문구 필드가 없다).
     """
-    r, code = _load(args.actor_id, args.reservation_id)
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
     if r is None:
         return _fail(TravelFeasibilityOut, "calc_travel_feasibility", args, code)
     ds = get_data_source()
