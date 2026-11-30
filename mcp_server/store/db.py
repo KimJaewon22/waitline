@@ -5,7 +5,9 @@ import sqlite3
 import os
 from pathlib import Path
 
-from contracts import seed
+from datetime import datetime
+
+from contracts import clock, seed
 from contracts.models import Attendance, Condition, LocationKind, Reservation, Room
 
 _path = Path("data.db")
@@ -55,7 +57,24 @@ def init_db(path: str = "data.db") -> None:
         CREATE TABLE IF NOT EXISTS action_records (
             id TEXT PRIMARY KEY, payload TEXT NOT NULL, dedupe_key TEXT UNIQUE
         );
+        CREATE TABLE IF NOT EXISTS clock_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1), override_at TEXT
+        );
         """)
+
+
+def save_clock_override(at: datetime | None) -> None:
+    """Share the web test clock with a separate scheduler process. None = real time."""
+    with connect() as conn:
+        conn.execute("INSERT INTO clock_state (id, override_at) VALUES (1, ?) "
+                     "ON CONFLICT(id) DO UPDATE SET override_at=excluded.override_at",
+                     (clock.to_kst(at).isoformat() if at else None,))
+
+
+def load_clock_override() -> datetime | None:
+    with connect() as conn:
+        row = conn.execute("SELECT override_at FROM clock_state WHERE id=1").fetchone()
+    return datetime.fromisoformat(row[0]) if row and row[0] else None
 
 
 def reset_to_seed() -> None:
@@ -77,6 +96,8 @@ def reset_to_seed() -> None:
                          (item.trip_id, item.user_id, item.model_dump_json()))
         for item in seed.CONDITIONS:
             conn.execute("INSERT INTO conditions VALUES (?, ?)", (item.id, item.model_dump_json()))
+    # The test reset puts the demo at the base time; the scheduler process must follow it.
+    save_clock_override(seed.BASE_TIME)
     install_calc_data_source()
 
 
