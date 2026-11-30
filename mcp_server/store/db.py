@@ -1,11 +1,120 @@
-"""DB 접근 (SQLite 가정). TODO(팀원2): 스키마·초기화(seed 적재)·트랜잭션."""
+"""SQLite persistence. Unique indexes and transactions protect retries."""
 from __future__ import annotations
 
+import sqlite3
+import os
+from pathlib import Path
+
+from contracts import seed
+from contracts.models import Attendance, Condition, LocationKind, Reservation, Room
+
+_path = Path("data.db")
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
 
 def init_db(path: str = "data.db") -> None:
-    raise NotImplementedError("init_db")
+    global _path
+    if path == "data.db":
+        path = os.environ.get("DB_PATH", path)
+    _path = Path(path)
+    with connect() as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reservations (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL,
+            dedupe_key TEXT UNIQUE, event_id TEXT UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS reservation_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, reservation_id TEXT NOT NULL,
+            action TEXT NOT NULL, actor_id TEXT NOT NULL, at TEXT NOT NULL,
+            before_payload TEXT, after_payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS attendances (
+            trip_id TEXT NOT NULL, user_id TEXT NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(trip_id, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS conditions (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS wait_tasks (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, dedupe_key TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS notifications (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, dedupe_key TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS notification_outbox (
+            dedupe_key TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+            room_id TEXT NOT NULL, reservation_id TEXT NOT NULL,
+            payload TEXT NOT NULL, state TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS action_records (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, dedupe_key TEXT UNIQUE
+        );
+        """)
 
 
 def reset_to_seed() -> None:
     """contracts.seed 기준으로 초기화 (웹 테스트 도구에서 호출)."""
-    raise NotImplementedError("reset_to_seed")
+    init_db(str(_path))
+    with connect() as conn:
+        for table in ("notifications", "notification_outbox", "wait_tasks", "action_records", "reservation_history",
+                      "reservations", "attendances", "conditions", "rooms", "users"):
+            conn.execute(f"DELETE FROM {table}")
+        for item in seed.USERS:
+            conn.execute("INSERT INTO users VALUES (?, ?)", (item.id, item.model_dump_json()))
+        for item in seed.ROOMS:
+            conn.execute("INSERT INTO rooms VALUES (?, ?)", (item.id, item.model_dump_json()))
+        for item in seed.RESERVATIONS:
+            conn.execute("INSERT INTO reservations (id, payload, dedupe_key) VALUES (?, ?, ?)",
+                         (item.id, item.model_dump_json(), item.dedupe_key))
+        for item in seed.ATTENDANCES:
+            conn.execute("INSERT INTO attendances VALUES (?, ?, ?)",
+                         (item.trip_id, item.user_id, item.model_dump_json()))
+        for item in seed.CONDITIONS:
+            conn.execute("INSERT INTO conditions VALUES (?, ?)", (item.id, item.model_dump_json()))
+    install_calc_data_source()
+
+
+class StoreDataSource:
+    """Live, read-only adapter for the calculation engine's existing interface."""
+    buffer_minutes = seed.BUFFER_MINUTES
+    travel_lookup = None
+
+    def get_reservation(self, reservation_id):
+        with connect() as conn:
+            row = conn.execute("SELECT payload FROM reservations WHERE id=?", (reservation_id,)).fetchone()
+            return Reservation.model_validate_json(row[0]) if row else None
+
+    def trip_reservations(self, trip_id):
+        with connect() as conn:
+            return [item for item in (Reservation.model_validate_json(row[0])
+                                      for row in conn.execute("SELECT payload FROM reservations"))
+                    if item.trip_id == trip_id]
+
+    def trip_attendances(self, trip_id):
+        with connect() as conn:
+            return [Attendance.model_validate_json(row[0]) for row in conn.execute(
+                "SELECT payload FROM attendances WHERE trip_id=?", (trip_id,))]
+
+    def trip_conditions(self, trip_id):
+        with connect() as conn:
+            return [item for item in (Condition.model_validate_json(row[0])
+                                      for row in conn.execute("SELECT payload FROM conditions"))
+                    if item.trip_id == trip_id]
+
+    def can_access(self, actor_id, reservation):
+        if reservation.location.kind != LocationKind.ROOM:
+            return reservation.owner_id == actor_id
+        with connect() as conn:
+            row = conn.execute("SELECT payload FROM rooms WHERE id=?", (reservation.location.room_id,)).fetchone()
+            return bool(row and actor_id in Room.model_validate_json(row[0]).member_ids)
+
+
+def install_calc_data_source() -> None:
+    from mcp_server.calc.data import set_data_source
+    set_data_source(StoreDataSource())

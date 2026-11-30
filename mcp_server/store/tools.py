@@ -1,143 +1,566 @@
-"""store 도구 묶음 (담당: 팀원2). 시그니처는 contracts/tool_specs.py 를 따른다. 구현은 TODO."""
+"""Reservation, access control and wait-task MCP handlers."""
 from __future__ import annotations
 
+import sqlite3
+import json
+import uuid
+from datetime import timedelta
+from difflib import SequenceMatcher
+
+from contracts import clock, dedupe, seed
+from contracts.execution_log import ExecutionRecord
+from contracts.models import (ActionKind, Attendance, AttendanceStatus, LocationKind,
+                              ManagedLocation, Notification, Reservation, Room,
+                              WaitTask, WaitTaskStatus)
 from contracts.tool_specs import (
-    ActionIn,
-    ActionOut,
-    AttendanceOut,
-    CheckDuplicateIn,
-    CheckDuplicateOut,
-    ConditionOut,
-    CorrectReservationIn,
-    CreateWaitTaskIn,
-    EndWaitTaskIn,
-    ListReservationsIn,
-    ListReservationsOut,
-    ListWaitTasksIn,
-    MoveLocationIn,
-    RecordAttendanceIn,
-    ReservationIdIn,
-    ReservationOut,
-    RunDueIn,
-    SaveReservationIn,
-    SetConditionIn,
-    TripIdIn,
-    WaitTaskIdIn,
-    WaitTaskOut,
+    ActionIn, ActionOut, AttendanceOut, CheckDuplicateIn, CheckDuplicateOut,
+    ConditionOut, CorrectReservationIn, CreateWaitTaskIn, DuplicateStatus,
+    EndWaitTaskIn, ErrorCode, ListReservationsIn, ListReservationsOut,
+    ListWaitTasksIn, MoveLocationIn, RecordAttendanceIn, ReservationIdIn,
+    ReservationOut, RunDueIn, SaveReservationIn, SetConditionIn, TripIdIn,
+    WaitTaskIdIn, WaitTaskOut,
 )
+
+from . import db
+
+
+def _record(tool, actor, ok, before=None, after=None, error=None, sources=None):
+    return ExecutionRecord(tool=tool, actor_id=actor, input_summary=tool, ok=ok,
+                           before=before, after=after, error=error, sources=sources or [])
+
+
+def _error(cls, tool, actor, code=ErrorCode.PERMISSION_DENIED):
+    # Permission failures reveal neither the existence nor the source of a reservation.
+    return cls(ok=False, error_code=code, error=code.value,
+               record=_record(tool, actor, False, error=code.value))
+
+
+def _reservation(conn, rid):
+    row = conn.execute("SELECT payload FROM reservations WHERE id=?", (rid,)).fetchone()
+    return Reservation.model_validate_json(row[0]) if row else None
+
+
+def _room(conn, room_id):
+    row = conn.execute("SELECT payload FROM rooms WHERE id=?", (room_id,)).fetchone()
+    return Room.model_validate_json(row[0]) if row else None
+
+
+def _member(conn, actor, room_id):
+    room = _room(conn, room_id)
+    return bool(room and actor in room.member_ids)
+
+
+def _view(conn, actor, context_room, reservation):
+    if context_room is not None:
+        return (_member(conn, actor, context_room) and
+                reservation.location.kind == LocationKind.ROOM and
+                reservation.location.room_id == context_room)
+    if reservation.location.kind == LocationKind.ROOM:
+        return _member(conn, actor, reservation.location.room_id)
+    return reservation.owner_id == actor
+
+
+def _edit(conn, actor, context_room, reservation):
+    # Moving a shared booking requires the registered owner, even though room
+    # members may read it. A room context cannot reach a different location.
+    if reservation.owner_id != actor:
+        return False
+    if context_room is not None:
+        return (_member(conn, actor, context_room) and
+                reservation.location.kind == LocationKind.ROOM and
+                reservation.location.room_id == context_room)
+    return _view(conn, actor, None, reservation)
+
+
+def _history(conn, before, after, action, actor):
+    conn.execute("INSERT INTO reservation_history (reservation_id,action,actor_id,at,before_payload,after_payload) VALUES (?,?,?,?,?,?)",
+                 (after.id, action, actor, clock.now().isoformat(),
+                  before.model_dump_json() if before else None, after.model_dump_json()))
+
+
+def reservation_history(actor_id: str, reservation_id: str, room_id: str | None = None):
+    """Read-only history adapter for the future web preview; access checked first."""
+    with db.connect() as conn:
+        reservation = _reservation(conn, reservation_id)
+        if not reservation or not _view(conn, actor_id, room_id, reservation):
+            return []
+        return [dict(row) for row in conn.execute(
+            "SELECT action,actor_id,at,before_payload,after_payload FROM reservation_history WHERE reservation_id=? ORDER BY id",
+            (reservation_id,))]
 
 
 def check_duplicate(args: CheckDuplicateIn) -> CheckDuplicateOut:
-    """예약 초안의 중복·변경·충돌 판정  (관련: T04, T06, T17)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("check_duplicate")
+    incoming = args.reservation
+    key = incoming.dedupe_key or dedupe.reservation_key(incoming.external_ref, incoming.source.ref)
+    with db.connect() as conn:
+        row = conn.execute("SELECT payload FROM reservations WHERE dedupe_key=? OR id=?", (key, incoming.id)).fetchone()
+        if not row:
+            return CheckDuplicateOut(record=_record("check_duplicate", args.actor_id, True))
+        current = Reservation.model_validate_json(row[0])
+        if not _view(conn, args.actor_id, args.room_id, current):
+            return _error(CheckDuplicateOut, "check_duplicate", args.actor_id)
+        fields = [name for name in ("name", "use_date", "use_end_date", "amount_krw", "policy")
+                  if getattr(current, name) != getattr(incoming, name)]
+        status = DuplicateStatus.CONFLICT if fields else DuplicateStatus.DUPLICATE
+        return CheckDuplicateOut(status=status, existing_reservation_id=current.id,
+                                 conflicting_fields=fields,
+                                 record=_record("check_duplicate", args.actor_id, True))
 
 
 def save_reservation(args: SaveReservationIn) -> ReservationOut:
-    """예약 저장(권한·버전·중복 키 검사)  (관련: T01, T02, T04, T06, T17, T27)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("save_reservation")
+    item = args.reservation.model_copy(deep=True)
+    if item.owner_id != args.actor_id:
+        return _error(ReservationOut, "save_reservation", args.actor_id)
+    if item.source.kind.value == "event" and item.location.kind != LocationKind.UNASSIGNED:
+        return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
+    if item.location.kind == LocationKind.ROOM:
+        if args.room_id != item.location.room_id:
+            return _error(ReservationOut, "save_reservation", args.actor_id)
+    elif args.room_id is not None:
+        return _error(ReservationOut, "save_reservation", args.actor_id)
+    key = item.dedupe_key or dedupe.reservation_key(item.external_ref, item.source.ref)
+    item.dedupe_key = key
+    try:
+        with db.connect() as conn:
+            if item.location.kind == LocationKind.ROOM and not _member(conn, args.actor_id, item.location.room_id):
+                return _error(ReservationOut, "save_reservation", args.actor_id)
+            row = conn.execute("SELECT payload FROM reservations WHERE id=? OR dedupe_key=?",
+                               (item.id, key)).fetchone()
+            if row:
+                old = Reservation.model_validate_json(row[0])
+                if not _view(conn, args.actor_id, args.room_id, old):
+                    return _error(ReservationOut, "save_reservation", args.actor_id)
+                if old.id != item.id or old.model_dump(exclude={"dedupe_key"}) != item.model_dump(exclude={"dedupe_key"}):
+                    return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.CONFLICT)
+                return ReservationOut(reservation=old, deduplicated=True,
+                                      record=_record("save_reservation", args.actor_id, True))
+            if args.expected_version not in (None, 0):
+                return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.CONFLICT)
+            conn.execute("INSERT INTO reservations (id,payload,dedupe_key,event_id) VALUES (?,?,?,?)",
+                         (item.id, item.model_dump_json(), key,
+                          item.source.ref if item.source.kind.value == "event" else None))
+            _history(conn, None, item, "created", args.actor_id)
+        return ReservationOut(reservation=item, record=_record("save_reservation", args.actor_id, True,
+                                                               after={"id": item.id}, sources=[item.source]))
+    except sqlite3.Error:
+        return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
+
+
+def persist_mock_event(actor_id: str, draft: Reservation) -> ReservationOut:
+    """F09 handoff: persist an already parsed event as private/unassigned."""
+    if (draft.owner_id != actor_id or draft.location.kind != LocationKind.UNASSIGNED
+            or draft.source.kind.value != "event" or not draft.source.simulated):
+        return _error(ReservationOut, "persist_mock_event", actor_id, ErrorCode.INVALID_INPUT)
+    result = save_reservation(SaveReservationIn(actor_id=actor_id, reservation=draft))
+    if not result.ok and result.error_code == ErrorCode.CONFLICT:
+        with db.connect() as conn:
+            row = conn.execute("SELECT payload FROM reservations WHERE event_id=?", (draft.source.ref,)).fetchone()
+            if row:
+                existing = Reservation.model_validate_json(row[0])
+                comparable = {"location", "trip_id", "version", "dedupe_key"}
+                if (existing.owner_id == actor_id
+                        and existing.model_dump(exclude=comparable) == draft.model_dump(exclude=comparable)):
+                    return ReservationOut(reservation=existing, deduplicated=True,
+                                          record=_record("persist_mock_event", actor_id, True))
+    return result
 
 
 def correct_reservation(args: CorrectReservationIn) -> ReservationOut:
-    """예약 정정(근거 출처 기록)  (관련: T03, T04, T16)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("correct_reservation")
+    allowed = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size",
+               "amount_krw", "min_participants", "arrival_deadline", "policy", "external_ref"}
+    if not args.changes or set(args.changes) - allowed:
+        return _error(ReservationOut, "correct_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
+    try:
+        with db.connect() as conn:
+            old = _reservation(conn, args.reservation_id)
+            if not old or not _edit(conn, args.actor_id, args.room_id, old):
+                return _error(ReservationOut, "correct_reservation", args.actor_id)
+            if args.expected_version is not None and old.version != args.expected_version:
+                return _error(ReservationOut, "correct_reservation", args.actor_id, ErrorCode.CONFLICT)
+            item = old.model_copy(update={**args.changes, "source": args.source, "version": old.version + 1})
+            item = Reservation.model_validate(item.model_dump())
+            conn.execute("UPDATE reservations SET payload=? WHERE id=?", (item.model_dump_json(), item.id))
+            _history(conn, old, item, "corrected", args.actor_id)
+        return ReservationOut(reservation=item, record=_record("correct_reservation", args.actor_id, True,
+                                                               sources=[args.source]))
+    except (sqlite3.Error, ValueError):
+        return _error(ReservationOut, "correct_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
 
 
 def get_reservation(args: ReservationIdIn) -> ReservationOut:
-    """예약 1건 조회(권한 검사)  (관련: T01, T09, T10, T26)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("get_reservation")
+    with db.connect() as conn:
+        item = _reservation(conn, args.reservation_id)
+        if not item or not _view(conn, args.actor_id, args.room_id, item):
+            return _error(ReservationOut, "get_reservation", args.actor_id)
+        return ReservationOut(reservation=item, record=_record("get_reservation", args.actor_id, True,
+                                                               sources=[item.source]))
 
 
 def list_reservations(args: ListReservationsIn) -> ListReservationsOut:
-    """접근 가능한 예약 목록(권한 검사)  (관련: T08, T09, T10, T26)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("list_reservations")
+    with db.connect() as conn:
+        if args.room_id is not None and not _member(conn, args.actor_id, args.room_id):
+            return _error(ListReservationsOut, "list_reservations", args.actor_id)
+        items = [Reservation.model_validate_json(row[0]) for row in conn.execute("SELECT payload FROM reservations")]
+        visible = [r for r in items if _view(conn, args.actor_id, args.room_id, r)
+                   and (args.trip_id is None or r.trip_id == args.trip_id)]
+        return ListReservationsOut(reservations=visible, record=_record("list_reservations", args.actor_id, True))
+
+
+def search_reservations(actor_id: str, query: str, room_id: str | None = None) -> ListReservationsOut:
+    """Web/MCP adapter: all matching candidates carry date and vendor for selection."""
+    result = list_reservations(ListReservationsIn(actor_id=actor_id, room_id=room_id))
+    if result.ok:
+        result.reservations = [r for r in result.reservations if matches_reservation_name(query, r.name)]
+    return result
+
+
+def matches_reservation_name(query: str, name: str) -> bool:
+    q = "".join(c for c in query.casefold() if c.isalnum())
+    n = "".join(c for c in name.casefold() if c.isalnum())
+    return bool(q and n and (q in n or n in q or SequenceMatcher(None, q, n).ratio() >= 0.72))
 
 
 def move_reservation(args: MoveLocationIn) -> ReservationOut:
-    """예약 관리 위치 이동(권한 검사, 분류 대기 포함)  (관련: T05, T06, T07, T26, T27)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("move_reservation")
+    try:
+        with db.connect() as conn:
+            old = _reservation(conn, args.reservation_id)
+            if not old or not _edit(conn, args.actor_id, args.room_id, old):
+                return _error(ReservationOut, "move_reservation", args.actor_id)
+            if args.to_room_id is not None and not _member(conn, args.actor_id, args.to_room_id):
+                return _error(ReservationOut, "move_reservation", args.actor_id)
+            target = ManagedLocation(kind=LocationKind.ROOM, room_id=args.to_room_id) if args.to_room_id else ManagedLocation(kind=LocationKind.PERSONAL)
+            if old.location == target:
+                return ReservationOut(reservation=old, deduplicated=True,
+                                      record=_record("move_reservation", args.actor_id, True))
+            trip_id = old.trip_id
+            if old.location.kind == LocationKind.UNASSIGNED and args.to_room_id:
+                row = conn.execute("SELECT payload FROM reservations").fetchall()
+                room_trips = [r.trip_id for r in (Reservation.model_validate_json(x[0]) for x in row)
+                              if r.location.room_id == args.to_room_id and r.trip_id]
+                trip_id = room_trips[0] if room_trips and len(set(room_trips)) == 1 else None
+            item = old.model_copy(update={"location": target, "trip_id": trip_id,
+                                          "version": old.version + 1})
+            conn.execute("UPDATE reservations SET payload=? WHERE id=?", (item.model_dump_json(), item.id))
+            _history(conn, old, item, "moved", args.actor_id)
+            for task in _tasks(conn):
+                if task.reservation_id != item.id:
+                    continue
+                if task.status != WaitTaskStatus.PENDING:
+                    if _pending_outbox(conn, task.id):
+                        _end_task(conn, task, "reservation_location_changed")
+                    continue
+                if target.kind != LocationKind.ROOM:
+                    _end_task(conn, task, "reservation_moved_to_personal")
+                elif task.target_user_id and not _member(conn, task.target_user_id, target.room_id):
+                    _end_task(conn, task, "target_not_in_new_room")
+                else:
+                    task.room_id = target.room_id
+                    conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+        return ReservationOut(reservation=item, record=_record("move_reservation", args.actor_id, True,
+                                                               before={"location": old.location.model_dump()},
+                                                               after={"location": target.model_dump()}, sources=[old.source]))
+    except sqlite3.Error:
+        return _error(ReservationOut, "move_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
 
 
 def record_reservation_action(args: ActionIn) -> ActionOut:
-    """관리 페이지 안내·취소 의사·완료 보고·확인서 근거 기록(업체 호출 없음)  (관련: T25)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("record_reservation_action")
+    # A statement or report is never proof of vendor cancellation. A verified
+    # confirmation is stored separately; the vendor API is not invoked here.
+    from contracts.models import ActionRecord
+    with db.connect() as conn:
+        item = _reservation(conn, args.reservation_id)
+        if not item or not _edit(conn, args.actor_id, args.room_id, item):
+            return _error(ActionOut, "record_reservation_action", args.actor_id)
+        key = args.dedupe_key or dedupe.make_key("action", args.reservation_id, args.kind,
+                                                 args.evidence.ref if args.evidence else args.note)
+        row = conn.execute("SELECT payload FROM action_records WHERE dedupe_key=?", (key,)).fetchone()
+        if row:
+            return ActionOut(action=ActionRecord.model_validate_json(row[0]), deduplicated=True)
+        action = ActionRecord(id=str(uuid.uuid4()), reservation_id=item.id, kind=args.kind,
+                              actor_id=args.actor_id, recorded_at=clock.now(), evidence=args.evidence,
+                              note=args.note, dedupe_key=key)
+        conn.execute("INSERT INTO action_records VALUES (?,?,?)", (action.id, action.model_dump_json(), key))
+        return ActionOut(action=action, record=_record("record_reservation_action", args.actor_id, True))
+
+
+def end_tasks_after_verified_cancellation(action_id: str) -> bool:
+    """Trusted document-verification handoff; never exposed as an MCP tool.
+
+    Recording a purported confirmation alone cannot end a task. The caller
+    must verify the document before invoking this backend-only function.
+    """
+    from contracts.models import ActionRecord
+    with db.connect() as conn:
+        row = conn.execute("SELECT payload FROM action_records WHERE id=?", (action_id,)).fetchone()
+        if not row:
+            return False
+        action = ActionRecord.model_validate_json(row[0])
+        evidence = action.evidence
+        if (action.kind != ActionKind.CONFIRMATION_EVIDENCE or evidence is None
+                or evidence.kind.value not in ("image", "pdf") or evidence.simulated):
+            return False
+        _end_reservation_tasks(conn, action.reservation_id, "confirmed_reservation_cancellation")
+        return True
+
+
+def _trip_allowed(conn, actor, context_room, trip_id):
+    return any(r.trip_id == trip_id and _view(conn, actor, context_room, r)
+               for r in (Reservation.model_validate_json(row[0]) for row in conn.execute("SELECT payload FROM reservations")))
 
 
 def record_attendance(args: RecordAttendanceIn) -> AttendanceOut:
-    """참석 응답·답변 예정 시각 기록  (관련: T11, T12, T20)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("record_attendance")
+    with db.connect() as conn:
+        if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id) or args.actor_id != args.user_id:
+            return _error(AttendanceOut, "record_attendance", args.actor_id)
+        row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?", (args.trip_id, args.user_id)).fetchone()
+        old = Attendance.model_validate_json(row[0]) if row else None
+        item = Attendance(trip_id=args.trip_id, room_id=args.room_id or (old.room_id if old else None),
+                          user_id=args.user_id, status=args.status,
+                          expected_reply_at=args.expected_reply_at,
+                          responded_at=clock.now() if args.status != AttendanceStatus.PENDING else None)
+        conn.execute("INSERT INTO attendances VALUES (?,?,?) ON CONFLICT(trip_id,user_id) DO UPDATE SET payload=excluded.payload",
+                     (item.trip_id, item.user_id, item.model_dump_json()))
+        if item.status != AttendanceStatus.PENDING:
+            for task in _tasks(conn):
+                reservation = _reservation(conn, task.reservation_id)
+                if ((task.status == WaitTaskStatus.PENDING or _pending_outbox(conn, task.id))
+                        and task.target_user_id == item.user_id
+                        and reservation and reservation.trip_id == item.trip_id):
+                    _end_task(conn, task, "reply_received")
+        rows = [Attendance.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM attendances WHERE trip_id=?", (args.trip_id,))]
+        return AttendanceOut(attendances=rows, record=_record("record_attendance", args.actor_id, True))
 
 
 def get_attendance(args: TripIdIn) -> AttendanceOut:
-    """여행별 참석 현황 조회  (관련: T11, T12, T13, T20)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("get_attendance")
+    with db.connect() as conn:
+        if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id):
+            return _error(AttendanceOut, "get_attendance", args.actor_id)
+        rows = [Attendance.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM attendances WHERE trip_id=?", (args.trip_id,))]
+        return AttendanceOut(attendances=rows, record=_record("get_attendance", args.actor_id, True))
 
 
 def set_condition(args: SetConditionIn) -> ConditionOut:
-    """여행 진행 조건 설정  (관련: T13)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("set_condition")
+    from contracts.models import Condition
+    with db.connect() as conn:
+        if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id):
+            return _error(ConditionOut, "set_condition", args.actor_id)
+        item = Condition(id=str(uuid.uuid4()), trip_id=args.trip_id, room_id=args.room_id,
+                         kind=args.kind, params=args.params, created_by=args.actor_id)
+        conn.execute("INSERT INTO conditions VALUES (?,?)", (item.id, item.model_dump_json()))
+        rows = [Condition.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM conditions")
+                if Condition.model_validate_json(r[0]).trip_id == args.trip_id]
+        return ConditionOut(conditions=rows, record=_record("set_condition", args.actor_id, True))
 
 
 def get_conditions(args: TripIdIn) -> ConditionOut:
-    """여행별 진행 조건 조회  (관련: T12, T13)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("get_conditions")
+    from contracts.models import Condition
+    with db.connect() as conn:
+        if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id):
+            return _error(ConditionOut, "get_conditions", args.actor_id)
+        rows = [Condition.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM conditions")
+                if Condition.model_validate_json(r[0]).trip_id == args.trip_id]
+        return ConditionOut(conditions=rows, record=_record("get_conditions", args.actor_id, True))
+
+
+def _tasks(conn):
+    return [WaitTask.model_validate_json(row[0]) for row in conn.execute("SELECT payload FROM wait_tasks")]
+
+
+def _pending_outbox(conn, task_id):
+    return conn.execute("SELECT 1 FROM notification_outbox WHERE task_id=? AND state='pending'",
+                        (task_id,)).fetchone() is not None
+
+
+def _end_task(conn, task, reason):
+    task.status = WaitTaskStatus.CANCELLED
+    task.end_reason = reason
+    conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+    conn.execute("UPDATE notification_outbox SET state='cancelled' WHERE task_id=? AND state='pending'",
+                 (task.id,))
+
+
+def _end_reservation_tasks(conn, rid, reason):
+    for task in _tasks(conn):
+        if task.reservation_id == rid and (task.status == WaitTaskStatus.PENDING
+                                            or _pending_outbox(conn, task.id)):
+            _end_task(conn, task, reason)
 
 
 def create_wait_task(args: CreateWaitTaskIn) -> WaitTaskOut:
-    """대기 작업 등록(중복 키로 재전달 방지)  (관련: T19, T20, T21)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("create_wait_task")
+    with db.connect() as conn:
+        reservation = _reservation(conn, args.reservation_id)
+        if (not reservation or reservation.location.kind != LocationKind.ROOM
+                or not _member(conn, args.actor_id, reservation.location.room_id)
+                or args.room_id != reservation.location.room_id
+                or (args.target_user_id and not _member(conn, args.target_user_id, args.room_id))):
+            return _error(WaitTaskOut, "create_wait_task", args.actor_id)
+        key = dedupe.wait_task_key(args.reservation_id, args.target_user_id, args.check_at)
+        row = conn.execute("SELECT payload FROM wait_tasks WHERE dedupe_key=?", (key,)).fetchone()
+        if row:
+            return WaitTaskOut(tasks=[WaitTask.model_validate_json(row[0])], deduplicated=True,
+                               record=_record("create_wait_task", args.actor_id, True))
+        task = WaitTask(id=str(uuid.uuid4()), room_id=args.room_id, reservation_id=args.reservation_id,
+                        target_user_id=args.target_user_id, run_at=clock.to_kst(args.check_at),
+                        last_wait_at=args.last_wait_at, dedupe_key=key, created_by=args.actor_id)
+        conn.execute("INSERT INTO wait_tasks VALUES (?,?,?)", (task.id, task.model_dump_json(), key))
+        return WaitTaskOut(tasks=[task], record=_record("create_wait_task", args.actor_id, True,
+                                                       after={"task_id": task.id}))
 
 
 def list_wait_tasks(args: ListWaitTasksIn) -> WaitTaskOut:
-    """대기 작업 목록  (관련: T19, T22)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("list_wait_tasks")
+    with db.connect() as conn:
+        if args.room_id and not _member(conn, args.actor_id, args.room_id):
+            return _error(WaitTaskOut, "list_wait_tasks", args.actor_id)
+        if args.reservation_id:
+            reservation = _reservation(conn, args.reservation_id)
+            if not reservation or not _view(conn, args.actor_id, args.room_id, reservation):
+                return _error(WaitTaskOut, "list_wait_tasks", args.actor_id)
+        tasks = [t for t in _tasks(conn) if (args.reservation_id is None or t.reservation_id == args.reservation_id)
+                 and _member(conn, args.actor_id, t.room_id)
+                 and (args.room_id is None or args.room_id == t.room_id)]
+        return WaitTaskOut(tasks=tasks, record=_record("list_wait_tasks", args.actor_id, True))
+
+
+def _deadline_content(reservation, now):
+    tiers = sorted(reservation.policy.cancel, key=lambda t: t.deadline)
+    free = next((tier for tier in tiers if tier.fee_krw == 0), None)
+    if free is None:
+        return {"status": "condition_unknown", "at": now.isoformat()}
+    remaining = now < free.deadline
+    return {"status": "awaiting_reply" if remaining else "free_cancellation_ended",
+            "at": now.isoformat(), "recommended_at": (free.deadline - timedelta(minutes=seed.BUFFER_MINUTES)).isoformat(),
+            "deadline_at": free.deadline.isoformat(), "fee_krw": 0 if remaining else None}
 
 
 def run_due_wait_tasks(args: RunDueIn) -> WaitTaskOut:
-    """실행 시점 도래 작업 확인·실행(현재 시각·상태 재확인)  (관련: T19, T20, T21)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("run_due_wait_tasks")
+    now = clock.now()
+    changed = []
+    with db.connect() as conn:
+        if args.room_id is not None and not _member(conn, args.actor_id, args.room_id):
+            return _error(WaitTaskOut, "run_due_wait_tasks", args.actor_id)
+        for task in _tasks(conn):
+            if (task.status != WaitTaskStatus.PENDING or task.run_at > now
+                    or (args.room_id is not None and task.room_id != args.room_id)
+                    or not _member(conn, args.actor_id, task.room_id)):
+                continue
+            reservation = _reservation(conn, task.reservation_id)
+            if not reservation:
+                _end_task(conn, task, "reservation_missing")
+                changed.append(task)
+                continue
+            if (reservation.location.kind != LocationKind.ROOM
+                    or reservation.location.room_id != task.room_id):
+                _end_task(conn, task, "reservation_location_changed")
+                changed.append(task)
+                continue
+            row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?",
+                               (reservation.trip_id, task.target_user_id)).fetchone() if task.target_user_id else None
+            attendance = Attendance.model_validate_json(row[0]) if row else None
+            if attendance and attendance.status != AttendanceStatus.PENDING:
+                _end_task(conn, task, "reply_received")
+                changed.append(task)
+                continue
+            key = dedupe.notification_key(task.room_id, None, "wait_unanswered", task.reservation_id, task.id)
+            content = _deadline_content(reservation, now)
+            content["target_user_id"] = task.target_user_id
+            conn.execute("INSERT OR IGNORE INTO notification_outbox VALUES (?,?,?,?,?,?,?)",
+                         (key, task.id, task.room_id, task.reservation_id,
+                          json.dumps(content, ensure_ascii=False), "pending", now.isoformat()))
+            task.status = WaitTaskStatus.DONE
+            task.payload = {"notification_key": key, **content}
+            conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+            changed.append(task)
+    return WaitTaskOut(tasks=changed, record=_record("run_due_wait_tasks", args.actor_id, True))
+
+
+def pending_notifications():
+    """Backend-only chat handoff. These rows have not been sent."""
+    with db.connect() as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT dedupe_key,task_id,room_id,reservation_id,payload FROM notification_outbox WHERE state='pending'")]
+
+
+def prepare_notification_delivery(key: str):
+    """Recheck reply and current deadline immediately before chat delivery."""
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM notification_outbox WHERE dedupe_key=? AND state='pending'",
+                           (key,)).fetchone()
+        if not row:
+            return None
+        task_row = conn.execute("SELECT payload FROM wait_tasks WHERE id=?", (row["task_id"],)).fetchone()
+        task = WaitTask.model_validate_json(task_row[0]) if task_row else None
+        reservation = _reservation(conn, row["reservation_id"])
+        if (not task or task.status != WaitTaskStatus.DONE or not reservation
+                or reservation.location.kind != LocationKind.ROOM
+                or reservation.location.room_id != row["room_id"]):
+            conn.execute("UPDATE notification_outbox SET state='cancelled' WHERE dedupe_key=?", (key,))
+            return None
+        attendance_row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?",
+                                      (reservation.trip_id, task.target_user_id)).fetchone() if task.target_user_id else None
+        attendance = Attendance.model_validate_json(attendance_row[0]) if attendance_row else None
+        if attendance and attendance.status != AttendanceStatus.PENDING:
+            _end_task(conn, task, "reply_received")
+            return None
+        content = _deadline_content(reservation, clock.now())
+        content["target_user_id"] = task.target_user_id
+        conn.execute("UPDATE notification_outbox SET payload=? WHERE dedupe_key=?",
+                     (json.dumps(content, ensure_ascii=False), key))
+        return {"dedupe_key": key, "room_id": row["room_id"],
+                "reservation_id": row["reservation_id"], "content": content}
+
+
+def acknowledge_notification_delivery(key: str) -> Notification | None:
+    """Chat adapter calls only after its idempotent send succeeded."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM notification_outbox WHERE dedupe_key=?", (key,)).fetchone()
+        if not row or row["state"] == "cancelled":
+            return None
+        existing = conn.execute("SELECT payload FROM notifications WHERE dedupe_key=?", (key,)).fetchone()
+        if existing:
+            return Notification.model_validate_json(existing[0])
+        if row["state"] != "pending":
+            return None
+        notification = Notification(id=str(uuid.uuid4()), room_id=row["room_id"],
+                                    card_type="wait_unanswered", reservation_id=row["reservation_id"],
+                                    dedupe_key=key, sent_at=clock.now(), content=json.loads(row["payload"]))
+        conn.execute("INSERT INTO notifications VALUES (?,?,?)",
+                     (notification.id, notification.model_dump_json(), key))
+        conn.execute("UPDATE notification_outbox SET state='delivered' WHERE dedupe_key=?", (key,))
+        return notification
 
 
 def end_wait_task(args: EndWaitTaskIn) -> WaitTaskOut:
-    """대기 작업 종료(이유 기록)  (관련: T20, T22)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("end_wait_task")
+    if not args.reason.strip():
+        return _error(WaitTaskOut, "end_wait_task", args.actor_id, ErrorCode.INVALID_INPUT)
+    with db.connect() as conn:
+        row = conn.execute("SELECT payload FROM wait_tasks WHERE id=?", (args.task_id,)).fetchone()
+        task = WaitTask.model_validate_json(row[0]) if row else None
+        if not task or not _member(conn, args.actor_id, task.room_id) or (args.room_id and args.room_id != task.room_id):
+            return _error(WaitTaskOut, "end_wait_task", args.actor_id)
+        changed = task.status == WaitTaskStatus.PENDING or _pending_outbox(conn, task.id)
+        if changed:
+            _end_task(conn, task, args.reason)
+        return WaitTaskOut(tasks=[task], deduplicated=not changed,
+                           record=_record("end_wait_task", args.actor_id, True))
 
 
 def retry_wait_task(args: WaitTaskIdIn) -> WaitTaskOut:
-    """실패한 대기 작업 재시도  (관련: T21, T27)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("retry_wait_task")
+    with db.connect() as conn:
+        row = conn.execute("SELECT payload FROM wait_tasks WHERE id=?", (args.task_id,)).fetchone()
+        task = WaitTask.model_validate_json(row[0]) if row else None
+        if not task or not _member(conn, args.actor_id, task.room_id):
+            return _error(WaitTaskOut, "retry_wait_task", args.actor_id)
+        if task.status != WaitTaskStatus.FAILED:
+            return WaitTaskOut(tasks=[task], deduplicated=True,
+                               record=_record("retry_wait_task", args.actor_id, True))
+        task.status = WaitTaskStatus.PENDING
+        conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+    return run_due_wait_tasks(RunDueIn(actor_id=args.actor_id, room_id=task.room_id))
 
 
-HANDLERS = {
-    "check_duplicate": check_duplicate,
-    "save_reservation": save_reservation,
-    "correct_reservation": correct_reservation,
-    "get_reservation": get_reservation,
-    "list_reservations": list_reservations,
-    "move_reservation": move_reservation,
-    "record_reservation_action": record_reservation_action,
-    "record_attendance": record_attendance,
-    "get_attendance": get_attendance,
-    "set_condition": set_condition,
-    "get_conditions": get_conditions,
-    "create_wait_task": create_wait_task,
-    "list_wait_tasks": list_wait_tasks,
-    "run_due_wait_tasks": run_due_wait_tasks,
-    "end_wait_task": end_wait_task,
-    "retry_wait_task": retry_wait_task,
-}
+HANDLERS = {name: globals()[name] for name in (
+    "check_duplicate", "save_reservation", "correct_reservation", "get_reservation",
+    "list_reservations", "move_reservation", "record_reservation_action",
+    "record_attendance", "get_attendance", "set_condition", "get_conditions",
+    "create_wait_task", "list_wait_tasks", "run_due_wait_tasks", "end_wait_task", "retry_wait_task")}

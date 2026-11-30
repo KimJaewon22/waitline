@@ -28,8 +28,16 @@ def all_handlers() -> Dict[str, Callable]:
     return handlers
 
 
-def build_server():
+def build_server(*, use_store: bool = True):
     from mcp.server.fastmcp import FastMCP  # 지연 import
+    from .store import db
+
+    db.init_db()
+    if use_store:
+        db.install_calc_data_source()
+    else:
+        from .calc.data import set_data_source
+        set_data_source(None)
 
     mcp = FastMCP("reservation-wait-agent")
     handlers = all_handlers()
