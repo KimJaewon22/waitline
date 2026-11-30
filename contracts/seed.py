@@ -63,7 +63,8 @@ R01 = Reservation(
     policy=Policy(
         cancel=[FeeTier(deadline=_dt(12, 10, 18), fee_krw=0, note="무료 취소 (12/10 18:00 전까지)"),
                 FeeTier(deadline=_dt(12, 11, 18), fee_krw=30_000, note="취소 수수료 (12/11 18:00 전까지)")],
-        add_person=AddPersonRule(guaranteed_until=_dt(12, 11, 15), extra_fee_krw=30_000)),
+        add_person=AddPersonRule(guaranteed_until=_dt(12, 11, 15), extra_fee_krw=30_000,
+                                 max_extra_persons=1)),  # max_extra_persons: 시나리오 8장 '세 번째 인원 추가'
     source=_src(SourceKind.IMAGE, "R01", "시나리오 8장: 제주 숙소 / 사용자 개인 예약"),
     trip_id=TRIP_JEJU)
 

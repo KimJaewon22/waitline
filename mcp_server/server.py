@@ -37,8 +37,11 @@ def build_server():
         fn = handlers[spec.name]
 
         def make(fn=fn, spec=spec):
-            def tool(args: spec.input_model) -> spec.output_model:  # type: ignore[valid-type]
+            def tool(args):
                 return fn(args)
+            # from __future__ import annotations 가 켜져 있어 문자열 어노테이션은 FastMCP 가 풀지 못한다.
+            # 모델 클래스를 직접 붙인다.
+            tool.__annotations__ = {"args": spec.input_model, "return": spec.output_model}
             tool.__name__ = spec.name
             tool.__doc__ = spec.description
             return tool

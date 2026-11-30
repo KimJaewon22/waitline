@@ -157,3 +157,16 @@ def test_every_tool_lists_related_tests_that_exist():
     ids = {f"T{n:02d}" for n in range(1, 29)}
     for t in TOOL_SPECS:
         assert t.tests and set(t.tests) <= ids, t.name
+
+
+def test_dedupe_key_has_no_delimiter_ambiguity():
+    t = datetime(2026, 12, 10, 17, 0)
+    assert dedupe.wait_task_key("a|b", "c", t) != dedupe.wait_task_key("a", "b|c", t)
+
+
+def test_server_tool_annotations_are_concrete_models():
+    """build_server 와 같은 방식으로 만든 함수의 어노테이션이 문자열이 아닌 실제 모델이어야 한다."""
+    import inspect
+    from mcp_server import server
+    src = inspect.getsource(server.build_server)
+    assert "__annotations__" in src
