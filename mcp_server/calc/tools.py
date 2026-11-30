@@ -22,6 +22,7 @@ from contracts.tool_specs import (
 
 from .data import get_data_source
 from .impact import impact_related
+from .travel import check_travel
 from .options import evaluate_option
 from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
 
@@ -156,9 +157,31 @@ def calc_impact(args: ReservationIdIn) -> ImpactOut:
 
 
 def calc_travel_feasibility(args: TravelFeasibilityIn) -> TravelFeasibilityOut:
-    """이동 시간 기반 도착 가능성 계산  (관련: T23, T24)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("calc_travel_feasibility")
+    """이동 시간 기반 도착 가능성 계산  (관련: T23, T24)
+
+    이동 시간·허용 도착 시각이 없으면 0분 등으로 대체하지 않고 feasible=None, MISSING_INFO 로 답한다.
+    제안 문구와 계산 근거는 record.after 에 싣는다(출력 스키마에 문구 필드가 없다).
+    """
+    r, code = _load(args.actor_id, args.reservation_id)
+    if r is None:
+        return _fail(TravelFeasibilityOut, "calc_travel_feasibility", args, code)
+    ds = get_data_source()
+    res = check_travel(r, args.origin, args.arrival_at, args.actor_id,
+                       getattr(ds, "travel_lookup", None))
+    ok = not res.missing_info
+    msg = ("확인 필요: " + ", ".join(res.missing_info)) if res.missing_info else None
+    rec = ExecutionRecord(
+        tool="calc_travel_feasibility",
+        input_summary=f"reservation_id={r.id} origin={args.origin} arrival_at={args.arrival_at.isoformat()}",
+        ok=ok, error=msg, sources=[res.source] if res.source else [], actor_id=args.actor_id,
+        after={"reasoning": res.reasoning, "suggestions": res.suggestions,
+               "travel_minutes": res.travel_minutes, "extra_buffer_minutes": res.extra_buffer_minutes,
+               "real_api": res.real_api})
+    return TravelFeasibilityOut(
+        ok=ok, error=msg, error_code=None if ok else ErrorCode.MISSING_INFO,
+        expected_arrival=res.expected_arrival, arrival_deadline=res.arrival_deadline,
+        margin_minutes=res.margin_minutes, feasible=res.feasible, missing_info=res.missing_info,
+        travel_source=res.source, record=rec)
 
 
 HANDLERS = {
