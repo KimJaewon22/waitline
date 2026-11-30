@@ -155,42 +155,65 @@ def effective_min_headcount(r: Reservation, conditions: List[Condition]) -> Opti
     return max(mins) if mins else None
 
 
+def required_person_ids(conditions: List[Condition]) -> List[str]:
+    """필수 참석자 조건의 사용자 id (params["user_id"] 가정, 문서에 키 이름 규정 없음)."""
+    return [str(c.params["user_id"]) for c in conditions
+            if c.kind == ConditionKind.REQUIRED_PERSON and c.params.get("user_id")]
+
+
 def _keep_decision(r: Reservation, now: datetime, buffer: int, cancel: Decision,
                    attendances: List[Attendance],
                    conditions: List[Condition]) -> Optional[Decision]:
     """'예약을 유지해도 되는가'가 미정 참석자의 답에 의존하는지. 기한은 취소 구간(cancel)을 따른다."""
+    status_of = {a.user_id: a for a in attendances}
     yes = [a for a in attendances if a.status == AttendanceStatus.YES]
     pending = [a for a in attendances if a.status == AttendanceStatus.PENDING]
     min_n = effective_min_headcount(r, conditions)
-    if min_n is None:
+    required = required_person_ids(conditions)
+    if min_n is None and not required:
         return None
     base = dict(kind=DecisionKind.KEEP, label="예약 유지", buffer_minutes=buffer,
                 deadline_at=cancel.deadline_at, last_wait_at=cancel.last_wait_at,
                 recommended_reached=cancel.recommended_reached, applied_tier=cancel.applied_tier)
-    if len(yes) >= min_n:
-        return Decision(status=DecisionStatus.KEEPABLE, reasoning=[
-            f"확정 참석 {len(yes)}명으로 최소 {min_n}명을 채워 미정 답변과 무관하게 유지 가능하다."], **base)
-    if len(yes) + len(pending) < min_n:
-        return Decision(status=DecisionStatus.CONDITION_UNMET, reasoning=[
-            f"확정 {len(yes)}명 + 미정 {len(pending)}명으로도 최소 {min_n}명에 못 미친다."], **base)
-    depends = [a.user_id for a in pending]
+    reasoning: List[str] = []
+    unmet: List[str] = []
+    depends: List[str] = []
+    for uid in required:
+        att = status_of.get(uid)
+        if att is None or att.status == AttendanceStatus.PENDING:
+            depends.append(uid)
+            reasoning.append(f"필수 참석자 {uid}의 답이 아직 없다.")
+        elif att.status == AttendanceStatus.NO:
+            unmet.append(f"필수 참석자 {uid} 불참")
+    if min_n is not None:
+        if len(yes) >= min_n:
+            reasoning.append(f"확정 참석 {len(yes)}명으로 최소 {min_n}명 충족.")
+        elif len(yes) + len(pending) < min_n:
+            unmet.append(f"확정 {len(yes)}명 + 미정 {len(pending)}명으로 최소 {min_n}명 미달")
+        else:
+            depends.extend(a.user_id for a in pending)
+            reasoning.append(f"확정 {len(yes)}명, 최소 {min_n}명 → 미정 {len(pending)}명의 답에 달려 있다.")
+    if unmet:
+        return Decision(status=DecisionStatus.CONDITION_UNMET, reasoning=reasoning + unmet, **base)
+    depends = list(dict.fromkeys(depends))
+    if not depends:
+        return Decision(status=DecisionStatus.KEEPABLE, reasoning=reasoning + [
+            "미정 답변과 무관하게 유지 가능하다."], **base)
     if cancel.deadline_at is None:
         return Decision(status=DecisionStatus.MISSING_INFO, depends_on=depends,
-                        missing_info=list(cancel.missing_info), reasoning=[
-                            f"최소 {min_n}명 충족이 미정 답변에 달렸지만 취소 기한 정보가 없다."], **base)
-    replies = [a.expected_reply_at for a in pending if a.expected_reply_at]
-    if len(replies) < len(pending):
+                        missing_info=list(cancel.missing_info),
+                        reasoning=reasoning + ["취소 기한 정보가 없어 기다려도 되는지 알 수 없다."], **base)
+    replies = [status_of[u].expected_reply_at for u in depends
+               if u in status_of and status_of[u].expected_reply_at]
+    if len(replies) < len(depends):
         return Decision(status=DecisionStatus.MISSING_INFO, depends_on=depends,
-                        missing_info=["미정 참석자의 답변 예정 시각"], reasoning=[
-                            f"최소 {min_n}명 충족이 미정 답변에 달려 있다."], **base)
+                        missing_info=["답을 기다리는 참석자의 답변 예정 시각"], reasoning=reasoning, **base)
     reply_at = max(replies)
     ok = reply_at <= cancel.last_wait_at  # type: ignore[operator]
-    reasoning = [f"확정 {len(yes)}명, 최소 {min_n}명 → 미정 {len(pending)}명의 답에 달려 있다.",
-                 f"답변 예정 {_fmt(reply_at)}, 이 결정의 권장 처리 {_fmt(cancel.last_wait_at)}"  # type: ignore[arg-type]
-                 f" (실제 마감 {_fmt(cancel.deadline_at)})."]
+    reasoning.append(f"답변 예정 {_fmt(reply_at)}, 이 결정의 권장 처리 {_fmt(cancel.last_wait_at)}"  # type: ignore[arg-type]
+                     f" (실제 마감 {_fmt(cancel.deadline_at)}).")
     reasoning.append("답변을 기다려도 된다." if ok else
-                     f"{_fmt(cancel.last_wait_at)} 전 결정이 필요해 답변 시각 조정이 필요하다."  # type: ignore[arg-type]
-                     )
+                     f"{_fmt(cancel.last_wait_at)} 전 결정이 필요하다. 답변 시각 조정이 필요하다.")  # type: ignore[arg-type]
     return Decision(status=DecisionStatus.WAIT_OK if ok else DecisionStatus.REPLY_TIME_ADJUST,
                     depends_on=depends, reply_expected_at=reply_at, reasoning=reasoning, **base)
 
