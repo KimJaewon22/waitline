@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
 
+from contracts import seed
 from contracts.dedupe import reservation_key
 from contracts.execution_log import ExecutionRecord
 from contracts.models import (AddPersonRule, FeeTier, LocationKind,
@@ -138,6 +139,18 @@ _EVENT_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "part
                  "min_participants", "arrival_deadline", "external_ref"}
 
 
+def _mock_catalog() -> Dict[str, Dict[str, Any]]:
+    """모의 연동 업체가 갖고 있는 예약 상세 (예약번호 → 필드).
+
+    시나리오의 수신 이벤트(seed.EVENTS)는 예약번호만 담고, 이름·이용일 같은 상세는 연동 업체 쪽에 있다.
+    실제 업체 연결이 없으므로 시연용 상세는 seed.R06_AFTER_IMPORT 를 업체 응답으로 삼는다.
+    simulated=True 인 이벤트에만 쓴다 (실제 연동 이벤트를 가짜 값으로 채우지 않기 위해).
+    """
+    r = seed.R06_AFTER_IMPORT
+    detail = {k: getattr(r, k) for k in _EVENT_FIELDS if getattr(r, k) is not None}
+    return {r.external_ref: detail}
+
+
 def parse_event(args: ParseEventIn) -> ExtractOut:
     """예약 이벤트·변경 통지를 예약 초안으로 해석  (관련: T05, T06, T17)
 
@@ -152,6 +165,12 @@ def parse_event(args: ParseEventIn) -> ExtractOut:
     missing: List[str] = []
 
     fields = {k: payload[k] for k in _EVENT_FIELDS if payload.get(k) not in (None, "")}
+    from_catalog: List[str] = []
+    if payload.get("simulated") is True and fields.get("external_ref") in _mock_catalog():
+        for k, v in _mock_catalog()[fields["external_ref"]].items():
+            if k not in fields:
+                fields[k] = v
+                from_catalog.append(k)
     if "name" not in fields:
         missing.append("name")
     if "use_date" not in fields:
@@ -191,7 +210,8 @@ def parse_event(args: ParseEventIn) -> ExtractOut:
     missing = _sorted_missing(missing)
     record = ExecutionRecord(tool=tool, input_summary=_summary(tool, args), ok=True,
                              after={"draft_id": draft.id, "missing_fields": missing,
-                                    "policy_registered": draft.policy.registered},
+                                    "policy_registered": draft.policy.registered,
+                                    "filled_from_mock_provider": sorted(from_catalog)},
                              sources=[draft.source], actor_id=args.actor_id)
     return ExtractOut(ok=True, reservation_draft=draft, missing_fields=missing, record=record)
 

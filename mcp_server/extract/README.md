@@ -47,3 +47,23 @@
 1. 이용일이 없어도 부분 초안을 돌려줄 수 있게 (`use_date` Optional 또는 별도 ReservationDraft)
 2. 필드별 근거 (`Source.evidence` 가 예약당 문자열 하나 → 지금은 `[필드] 원문` 줄로 합쳐 둠)
 3. `ExtractOut.warnings` (빠짐과 애매함 구분. 지금은 evidence 의 `[확인 필요]` 줄)
+
+## 정식 테스트 자료(testdata/) 지원 — 12/1 추가
+- 콜론 없는 PDF 표기('예약 ID R02', '이용 일시 …', '예약 총액 …')는 값이 숫자·날짜로 시작하는 라벨만 읽는다.
+- 구역 제목을 인식한다: '취소 조건' 아래 날짜가 있는 줄은 '취소'라는 말이 없어도 구간('이후 수수료 …')으로 본다.
+  '취소 조건 미등록'이면 registered=False 이고 missing_fields 에 policy.cancel 을 남긴다(R04·R05).
+- '인원 추가' 구역이 여러 줄이면 묶어서 읽는다. '세 번째 인원 … 추가 보장' = 한 명 추가 → '추가 요금' 금액을 그 한 명의 요금으로 본다.
+- 예약명 라벨이 없으면 제목 줄('제주 체험 예약 확인서')의 앞부분을 쓴다.
+- '예약 ID'는 external_ref 로 읽는다 → 같은 예약 판정(T04)에 쓰인다. 초안 id 는 계속 'DRAFT-…'.
+- PDF 페이지 테두리로 생기는 '칸 하나짜리 표'는 무시한다.
+- 결과: R01~R05 모두 seed 값과 일치 (tests/test_extract.py::test_official_testdata_matches_seed).
+
+## parse_event 모의 연동 업체
+- 시나리오 이벤트(seed.EVENTS[0])에는 예약번호만 있다. simulated=true 이벤트에 한해, 비어 있는 상세(이름·이용일)를
+  모의 연동 업체 목록(seed.R06_AFTER_IMPORT)에서 채운다. 채운 항목은 실행 기록 after.filled_from_mock_provider 에 남긴다.
+- 실제 연동 이벤트(simulated=false)는 절대 모의 값으로 채우지 않는다.
+
+## 웹 업로드(web/materials.py)와 맞춰야 할 점 — 정우진 님 확인 필요
+- 업로드 파일을 시스템 임시 폴더에 두면 extract 허용 폴더 밖이라 거부된다 → 임시 폴더를 ROOT/uploads 아래에 만들도록 제안.
+- 이미지 판독기 연결(12/4) 전에는 PNG 가 tool_failure 이므로, 시험 모드에서는 동봉 자료 대조로 넘어가도록 제안.
+- 제안 diff 는 PR 설명에 첨부. 적용하면 전체 테스트 통과(검증함).

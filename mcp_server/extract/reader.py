@@ -96,6 +96,9 @@ def _read_pdf(path: Path) -> tuple[str, List[int]]:
                 text = page.extract_text() or ""
                 rows = []
                 for table in page.extract_tables():
+                    # 칸이 하나뿐인 '표'는 페이지 테두리일 뿐이라 건너뛴다 (본문 전체가 한 줄로 또 나와 오판을 부른다)
+                    if all(sum(1 for c in row if c and str(c).strip()) <= 1 for row in table):
+                        continue
                     for row in table:
                         cells = [" ".join(str(c or "").split()) for c in row]
                         if any(cells):

@@ -252,3 +252,59 @@ def test_parse_event_without_use_date_fails():
 def test_parse_event_without_name_uses_placeholder_and_reports():
     out = parse_event(ParseEventIn(actor_id="u_user", event_id="X", payload={"use_date": "2026-12-20"}))
     assert out.reservation_draft.name == UNNAMED and "name" in out.missing_fields
+
+
+# ---------- 정식 테스트 자료 (testdata/, 정우진 님 작성) ----------
+TESTDATA = Path(__file__).resolve().parents[1] / "testdata"
+OFFICIAL = {
+    "R01": "R01/confirmation.txt",
+    "R02": "R02/confirmation.pdf",
+    "R03": "R03/restaurant.pdf",
+    "R04": "R04/busan-stay.pdf",
+    "R05": "R05/gangneung-stay.pdf",
+}
+_COMPARED = ["name", "use_date", "use_end_date", "use_time", "party_size", "amount_krw",
+             "min_participants", "arrival_deadline"]
+
+
+@pytest.mark.parametrize("rid", sorted(OFFICIAL))
+def test_official_testdata_matches_seed(rid):
+    out = extract_reservation(ExtractIn(actor_id="u_user", file_path=str(TESTDATA / OFFICIAL[rid])))
+    d, s = out.reservation_draft, getattr(seed, rid)
+
+    assert out.ok
+    for k in _COMPARED:
+        assert getattr(d, k) == getattr(s, k), k
+    assert tiers(d) == tiers(s)
+    assert d.policy.registered == s.policy.registered
+    assert d.policy.add_person == s.policy.add_person
+    assert d.external_ref == rid  # '예약 ID' 를 업체 예약번호로 읽어 같은 예약 판정(T04)에 쓴다
+
+
+def test_official_unregistered_cancel_policy_is_reported_not_guessed():
+    out = extract_reservation(ExtractIn(actor_id="u_user", file_path=str(TESTDATA / OFFICIAL["R04"])))
+    assert out.reservation_draft.policy.registered is False and out.reservation_draft.policy.cancel == []
+    assert "policy.cancel" in out.missing_fields
+    assert "미등록" in out.reservation_draft.source.evidence
+
+
+def test_official_cancellation_confirmation_is_not_a_new_reservation():
+    out = extract_reservation(ExtractIn(actor_id="u_user", file_path=str(TESTDATA / "R01/cancellation-confirmation.txt")))
+    assert out.ok is False and out.reservation_draft is None
+
+
+def test_mock_event_with_only_booking_ref_gets_details_from_mock_provider():
+    # 시나리오의 실제 이벤트(seed.EVENTS[0])는 예약번호만 담고 있다 → 상세는 모의 연동 업체에서
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=dict(seed.EVENTS[0])))
+    d, s = out.reservation_draft, seed.R06_AFTER_IMPORT
+    assert out.ok
+    assert (d.id, d.name, d.use_date, d.use_end_date, d.external_ref) == (s.id, s.name, s.use_date, s.use_end_date, s.external_ref)
+    assert d.location.kind == LocationKind.UNASSIGNED and d.owner_id == s.owner_id
+    assert d.source.simulated is True and d.policy.registered is False
+    assert out.record.after["filled_from_mock_provider"]
+
+
+def test_real_event_is_never_filled_from_mock_provider():
+    payload = {**seed.EVENTS[0], "simulated": False}
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=payload))
+    assert out.ok is False and "use_date" in out.missing_fields
