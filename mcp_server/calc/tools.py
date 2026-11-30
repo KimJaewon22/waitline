@@ -14,12 +14,14 @@ from contracts.tool_specs import (
     ImpactOut,
     LastWaitIn,
     LastWaitOut,
+    OptionResult,
     ReservationIdIn,
     TravelFeasibilityIn,
     TravelFeasibilityOut,
 )
 
 from .data import get_data_source
+from .options import evaluate_option
 from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
 
 
@@ -93,9 +95,32 @@ def calc_cost(args: CostIn) -> CostOut:
 
 
 def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
-    """선택지별 비용 비교(읽기 전용)  (관련: T14)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("compare_options")
+    """선택지별 비용 비교(읽기 전용)  (관련: T14)
+
+    계산할 수 없는 선택지는 결과에서 빼고 ok=False(MISSING_INFO)와 확인할 항목을 돌려준다.
+    """
+    r, code = _load(args.actor_id, args.reservation_id)
+    if r is None:
+        return _fail(CompareOptionsOut, "compare_options", args, code)
+    now = clock.now()
+    results: List[OptionResult] = []
+    missing: List[str] = []
+    for opt in args.options:
+        res, miss = evaluate_option(r, opt, now)
+        if res is not None:
+            results.append(res)
+        else:
+            missing.append(f"{opt.kind.value}: {', '.join(miss)}")
+    summary = f"reservation_id={r.id} options={len(args.options)}"
+    rec = ExecutionRecord(tool="compare_options", input_summary=summary, ok=not missing,
+                          error=("확인 필요: " + "; ".join(missing)) if missing else None,
+                          after={"results": [x.model_dump(mode="json") for x in results],
+                                 "read_only": True},
+                          sources=[r.source], actor_id=args.actor_id)
+    if missing:
+        return CompareOptionsOut(ok=False, error=rec.error, error_code=ErrorCode.MISSING_INFO,
+                                 results=results, record=rec)
+    return CompareOptionsOut(ok=True, results=results, record=rec)
 
 
 def calc_impact(args: ReservationIdIn) -> ImpactOut:

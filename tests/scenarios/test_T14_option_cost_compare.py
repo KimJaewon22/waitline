@@ -9,9 +9,54 @@ R01에 대해 “지금 취소, 내일 11시에 취소, 2명 진행, 3명 진행
 
 (출처: docs/scenario.md. 구현 전이므로 skip.)
 """
-import pytest
+from contracts import clock, seed
+from contracts.tool_specs import (CompareOptionsIn, OptionKind, OptionSpec)
+from mcp_server.calc.tools import compare_options
+from tests.calc_support import ds, kst  # noqa: F401
+
+OPTIONS = [
+    OptionSpec(kind=OptionKind.CANCEL_NOW),
+    OptionSpec(kind=OptionKind.CANCEL_AT, at=kst(12, 11, 11, 0)),
+    OptionSpec(kind=OptionKind.KEEP_WITH_HEADCOUNT, headcount=2),
+    OptionSpec(kind=OptionKind.KEEP_WITH_HEADCOUNT, headcount=3),
+]
 
 
-@pytest.mark.skip(reason="미구현: T14 선택지 비용 비교")
-def test_T14_option_cost_compare():
-    raise NotImplementedError
+def _snapshot(ds):
+    return ([r.model_dump() for r in ds.reservations], [a.model_dump() for a in ds.attendances],
+            [c.model_dump() for c in ds.conditions], clock.now())
+
+
+def test_T14_option_cost_compare(ds):
+    before = _snapshot(ds)
+    out = compare_options(CompareOptionsIn(actor_id=seed.USER, reservation_id="R01", options=OPTIONS))
+    assert out.ok
+    now, tomorrow, two, three = out.results
+    assert now.fee_krw == 0
+    assert tomorrow.fee_krw == 30_000
+    assert (two.total_krw, two.per_person_krw) == (240_000, 120_000)
+    assert (three.total_krw, three.per_person_krw) == (270_000, 90_000)
+    assert _snapshot(ds) == before  # 예약·참석·조건·시각 불변
+    assert out.record.after["read_only"] is True
+
+
+def test_T14_missing_data_is_not_invented(ds):
+    ds.get_reservation("R01").policy.add_person.requires_availability = True
+    opts = [OptionSpec(kind=OptionKind.CANCEL_AT),  # at 없음
+            OptionSpec(kind=OptionKind.KEEP_WITH_HEADCOUNT, headcount=3),  # 잔여 수량 필요
+            OptionSpec(kind=OptionKind.KEEP_WITH_HEADCOUNT, headcount=2)]
+    out = compare_options(CompareOptionsIn(actor_id=seed.USER, reservation_id="R01", options=opts))
+    assert not out.ok and out.error_code.value == "missing_info"
+    assert [r.option.headcount for r in out.results] == [2]  # 계산 가능한 것만
+    assert "잔여 수량" in out.error and "취소 시각" in out.error
+
+
+def test_T14_cancel_without_policy_is_missing(ds):
+    out = compare_options(CompareOptionsIn(actor_id=seed.USER, reservation_id="R04",
+                                           options=[OptionSpec(kind=OptionKind.CANCEL_NOW)]))
+    assert not out.ok and out.results == []
+
+
+def test_T14_no_access(ds):
+    out = compare_options(CompareOptionsIn(actor_id=seed.COLLEAGUE, reservation_id="R01", options=OPTIONS))
+    assert not out.ok and out.error_code.value == "permission_denied" and out.results == []
