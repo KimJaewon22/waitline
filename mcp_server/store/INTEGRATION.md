@@ -50,6 +50,20 @@ engine interface, so calculations after an attendance or move see live DB
 values. MCP server startup installs this adapter in team mode; local demo mode
 uses its seed-backed calculator. The scheduler process uses the same DB path.
 
+The test clock is per process. In team mode the web `set_clock` saves it with
+`db.save_clock_override()`, and `db.reset_to_seed()` saves the base time. The
+separate scheduler process calls `scheduler.sync_clock()` before every tick, so it
+follows the web test time; with no saved value it uses real time.
+
+A task whose run raises is stored as `FAILED` with the error in its payload, and
+`run_due_wait_tasks` returns `ok=False`. Other due tasks still run. Use
+`retry_wait_task` to run a failed task again. Reminder deadlines come from the
+calculation engine (`calc_deadlines`) and use the data source `buffer_minutes`.
+
+`record_attendance` lets only the user confirm yes/no. Another trip member may
+relay a new `expected_reply_at` while the answer is still pending; the record
+keeps `recorded_by` and `relayed`.
+
 Recording `ActionKind.CONFIRMATION_EVIDENCE` alone does not end tasks. After a
 trusted component verifies a real image/PDF confirmation, it may call the
 backend-only `end_tasks_after_verified_cancellation(action_id)`. This function
