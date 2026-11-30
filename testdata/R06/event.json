@@ -1,0 +1,8 @@
+{
+  "event_id": "IMPORT-001",
+  "reservation_id": "R06",
+  "external_ref": "SIM-CAR-006",
+  "target_user_id": "u_user",
+  "source": "연동 시뮬레이션",
+  "simulated": true
+}
