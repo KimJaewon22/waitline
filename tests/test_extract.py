@@ -1,0 +1,254 @@
+"""extract 도구 단위 테스트 (담당: 김건). 시나리오 T01~T04·T17 중 '자료 분석' 부분을 검증한다.
+
+저장·중복 판정(store)과 기한 계산(calc)은 각 담당 테스트에서 검증한다.
+샘플 확인서: tests/extract_samples/ (정식 테스트 데이터 R01~R06 이 올라오면 그 파일로도 검증)
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, time
+from pathlib import Path
+
+import pytest
+
+from contracts import seed
+from contracts.clock import KST
+from contracts.models import LocationKind, SourceKind
+from contracts.tool_specs import ErrorCode, ExtractIn, ParseEventIn
+from mcp_server.extract import reader
+from mcp_server.extract.tools import UNNAMED, extract_reservation, parse_event
+
+SAMPLES = Path(__file__).parent / "extract_samples"
+
+
+def run(name: str, room_id=None, actor="u_user"):
+    return extract_reservation(ExtractIn(actor_id=actor, room_id=room_id, file_path=str(SAMPLES / name)))
+
+
+def tiers(draft):
+    return [(t.deadline, t.fee_krw) for t in draft.policy.cancel]
+
+
+def dt(month, day, hour, minute=0):
+    return datetime(2026, month, day, hour, minute, tzinfo=KST)
+
+
+# ---------- T01: 개인 예약 등록 (텍스트 입력) ----------
+def test_T01_text_matches_seed_R01():
+    out = run("r01_stay.txt")
+    d = out.reservation_draft
+
+    assert out.ok and out.missing_fields == []
+    assert (d.use_date, d.use_end_date) == (seed.R01.use_date, seed.R01.use_end_date)
+    assert (d.party_size, d.amount_krw) == (seed.R01.party_size, seed.R01.amount_krw)
+    assert tiers(d) == tiers(seed.R01)
+    assert d.policy.registered is True
+    assert d.policy.add_person == seed.R01.policy.add_person
+    assert d.location.kind == LocationKind.PERSONAL and d.owner_id == "u_user"
+
+
+def test_T01_evidence_links_each_value_to_source_line():
+    d = run("r01_stay.txt").reservation_draft
+    assert d.source.kind == SourceKind.MANUAL
+    assert "[amount_krw] 결제 금액: 240,000원" in d.source.evidence
+    assert "[policy.add_person]" in d.source.evidence
+
+
+# ---------- T02: 단체방 PDF 등록 ----------
+def test_T02_pdf_in_group_room_matches_seed_R02():
+    out = run("r02_experience.pdf", room_id="G01", actor="u_jisu")
+    d = out.reservation_draft
+
+    assert out.ok and out.missing_fields == []
+    assert d.location.kind == LocationKind.ROOM and d.location.room_id == "G01"
+    assert (d.use_date, d.use_time) == (seed.R02.use_date, seed.R02.use_time)
+    assert (d.party_size, d.amount_krw, d.min_participants) == (3, 90_000, 3)
+    assert tiers(d) == tiers(seed.R02)  # 글자와 표로 두 번 나온 구간도 한 번만
+    assert d.source.kind == SourceKind.PDF
+
+
+# ---------- T03: 불명확한 자료 ----------
+def test_T03_masked_free_cancel_date_is_not_guessed():
+    out = run("r01_masked.txt")
+    d = out.reservation_draft
+
+    assert out.ok
+    assert "policy.cancel" in out.missing_fields
+    assert d.policy.registered is False  # 계산 엔진이 '무료 취소 없음'으로 오해하지 않게
+    assert tiers(d) == [(dt(12, 11, 18), 30_000)]  # 읽은 구간은 남겨 둔다
+    assert dt(12, 10, 18) not in [t for t, _ in tiers(d)]
+    assert "가려지거나 읽을 수 없음" in d.source.evidence
+
+
+def test_T03_unreadable_file_is_not_success():
+    out = run("not_reservation.txt")
+    assert out.ok is False and out.error_code == ErrorCode.INVALID_INPUT
+    assert out.reservation_draft is None
+    assert out.record and out.record.ok is False
+
+
+def test_missing_use_date_returns_no_draft():
+    out = run("no_use_date.txt")
+    assert out.ok is False and out.error_code == ErrorCode.MISSING_INFO
+    assert "use_date" in out.missing_fields
+
+
+def test_relative_date_is_not_calculated():
+    out = run("r01_relative.txt")
+    assert "policy.cancel" in out.missing_fields
+    assert out.reservation_draft.policy.registered is False
+    assert "기준일이 필요한 상대 날짜" in out.reservation_draft.source.evidence
+
+
+def test_date_without_year_is_not_guessed():
+    out = run("no_year.txt")
+    assert out.ok is False and "use_date" in out.missing_fields
+
+
+def test_two_different_amounts_are_not_picked():
+    out = run("two_amounts.txt")
+    assert "amount_krw" in out.missing_fields
+    assert out.reservation_draft.amount_krw is None
+
+
+def test_restaurant_arrival_deadline_and_missing_amount():
+    out = run("r03_restaurant.txt", room_id="G01")
+    d = out.reservation_draft
+    assert d.use_time == time(18, 30)
+    assert d.arrival_deadline == dt(12, 20, 18, 40)
+    assert d.amount_krw is None and "amount_krw" in out.missing_fields
+    assert tiers(d) == tiers(seed.R03)
+
+
+# ---------- T04: 중복·충돌 (판정은 store, 여기서는 같은 키·다른 내용인지) ----------
+def test_T04_same_file_twice_gives_identical_draft():
+    a, b = run("r01_stay.txt"), run("r01_stay.txt")
+    assert a.reservation_draft == b.reservation_draft
+    assert a.reservation_draft.dedupe_key == b.reservation_draft.dedupe_key
+
+
+def test_T04_same_ref_different_amount_has_same_key_different_content():
+    a, b = run("r01_stay.txt").reservation_draft, run("r01_amount_changed.txt").reservation_draft
+    assert a.dedupe_key == b.dedupe_key  # 같은 예약 번호
+    assert (a.amount_krw, b.amount_krw) == (240_000, 260_000)  # 덮어쓸지 말지는 check_duplicate 가 판정
+
+
+# ---------- T17: 변경 확인서 ----------
+def test_T17_updated_confirmation_changes_only_add_person_deadline():
+    old, new = run("r01_stay.txt").reservation_draft, run("r01_updated.txt").reservation_draft
+    assert old.dedupe_key == new.dedupe_key
+    assert new.policy.add_person.guaranteed_until == dt(12, 11, 17)
+    assert tiers(old) == tiers(new) and old.amount_krw == new.amount_krw
+
+
+# ---------- T28: 반복 실행 ----------
+def test_repeat_10_times_same_result():
+    dumps = {run("r02_experience.pdf", room_id="G01").reservation_draft.model_dump_json() for _ in range(10)}
+    assert len(dumps) == 1
+
+
+# ---------- 파일 접근·형식 ----------
+def test_file_outside_allowed_dirs_is_denied(tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("상품명: x", encoding="utf-8")
+    out = extract_reservation(ExtractIn(actor_id="u_user", file_path=str(outside)))
+    assert out.ok is False and out.error_code == ErrorCode.PERMISSION_DENIED
+    assert "secret" not in (out.error or "")
+
+
+def test_missing_file_and_unsupported_type(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
+    assert run_path(tmp_path / "없음.txt").error_code == ErrorCode.NOT_FOUND
+    (tmp_path / "a.hwp").write_bytes(b"x")
+    assert run_path(tmp_path / "a.hwp").error_code == ErrorCode.INVALID_INPUT
+
+
+def run_path(path: Path):
+    return extract_reservation(ExtractIn(actor_id="u_user", file_path=str(path)))
+
+
+# ---------- 이미지 (전사 백엔드는 빌더 확정 후 연결, 여기서는 가짜 백엔드) ----------
+@pytest.fixture
+def image_env(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", os.pathsep.join([str(tmp_path), str(SAMPLES)]))
+    monkeypatch.setenv("EXTRACT_CACHE_DIR", str(tmp_path / "cache"))
+    img = tmp_path / "r01.png"
+    img.write_bytes(b"\x89PNG fake image bytes")
+    yield img
+    reader.set_transcriber(None)
+
+
+def test_image_without_backend_is_tool_failure(image_env):
+    out = run_path(image_env)
+    assert out.ok is False and out.error_code == ErrorCode.TOOL_FAILURE
+
+
+def test_T01_image_gives_same_values_as_text_and_is_cached(image_env):
+    calls = []
+
+    def fake(data, mime):
+        calls.append(mime)
+        return (SAMPLES / "r01_stay.txt").read_text(encoding="utf-8")
+
+    reader.set_transcriber(fake, "fake")
+    first, second = run_path(image_env), run_path(image_env)
+    text = run("r01_stay.txt").reservation_draft
+
+    assert first.reservation_draft.source.kind == SourceKind.IMAGE
+    for field in ("use_date", "use_end_date", "party_size", "amount_krw", "policy"):
+        assert getattr(first.reservation_draft, field) == getattr(text, field)
+    assert first.reservation_draft == second.reservation_draft
+    assert calls == ["image/png"]  # 두 번째는 캐시 사용
+
+
+def test_failed_or_empty_transcription_is_not_cached(image_env):
+    reader.set_transcriber(lambda d, m: "   ", "empty")
+    assert run_path(image_env).error_code == ErrorCode.INVALID_INPUT
+
+    def boom(d, m):
+        raise RuntimeError("api down")
+
+    reader.set_transcriber(boom, "boom")
+    assert run_path(image_env).error_code == ErrorCode.TOOL_FAILURE
+    assert not list((image_env.parent / "cache").glob("*")) if (image_env.parent / "cache").exists() else True
+
+
+# ---------- parse_event (모의 연동) ----------
+IMPORT_001 = {**seed.EVENTS[0], "name": "제주 렌터카", "use_date": "2026-12-20", "use_end_date": "2026-12-22"}
+
+
+def test_parse_event_matches_seed_R06():
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=IMPORT_001))
+    d = out.reservation_draft
+
+    assert out.ok
+    assert d.location.kind == LocationKind.UNASSIGNED  # 저장 위치 선택 전까지 개인에게만
+    assert (d.id, d.external_ref, d.use_date, d.use_end_date) == ("R06", "SIM-CAR-006", date(2026, 12, 20), date(2026, 12, 22))
+    assert d.source.kind == SourceKind.EVENT and d.source.simulated is True
+    assert d.policy.registered is False and "policy.cancel" in out.missing_fields
+
+
+def test_parse_event_same_event_twice_same_key():
+    a = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=IMPORT_001))
+    b = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=IMPORT_001))
+    assert a.reservation_draft.dedupe_key == b.reservation_draft.dedupe_key
+
+
+def test_parse_event_update_add_person_deadline():
+    payload = {"external_ref": "STAY-2026-0001", "name": "제주 숙소", "use_date": "2026-12-20",
+               "policy": {"cancel": [{"deadline": "2026-12-10T18:00:00+09:00", "fee_krw": 0}],
+                          "add_person": {"guaranteed_until": "2026-12-11T17:00:00+09:00", "extra_fee_krw": 30000}}}
+    d = parse_event(ParseEventIn(actor_id="u_user", event_id="UPDATE-001", payload=payload)).reservation_draft
+    assert d.policy.add_person.guaranteed_until == dt(12, 11, 17)
+    assert d.dedupe_key == run("r01_stay.txt").reservation_draft.dedupe_key  # 같은 예약 번호 → 같은 키
+
+
+def test_parse_event_without_use_date_fails():
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="X", payload={"name": "무언가"}))
+    assert out.ok is False and out.error_code == ErrorCode.MISSING_INFO
+
+
+def test_parse_event_without_name_uses_placeholder_and_reports():
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="X", payload={"use_date": "2026-12-20"}))
+    assert out.reservation_draft.name == UNNAMED and "name" in out.missing_fields

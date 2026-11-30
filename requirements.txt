@@ -4,3 +4,4 @@ fastapi>=0.110  # web 시연 화면
 uvicorn>=0.29
 tzdata          # Windows 에서 Asia/Seoul 용
 pytest>=8.0
+pdfplumber>=0.11 # 확인서 PDF 읽기 (extract)

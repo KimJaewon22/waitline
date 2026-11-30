@@ -12,3 +12,5 @@ output/
 *secret*.json
 credentials*.json
 *.db
+.cache/
+uploads/
