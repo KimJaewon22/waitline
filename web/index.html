@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8f5">
+  <title>예약 도우미 · 채팅</title>
+  <link rel="stylesheet" href="/web-assets/style.css">
+  <script src="/web-assets/chat.js" defer></script>
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand"><span class="brand-icon" aria-hidden="true"></span>예약 도우미</div>
+    <div class="top-actions">
+      <span id="mode" class="mode">서버 연결 중</span>
+      <button type="button" id="open-tools" class="button">테스트 도구</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <nav class="rooms-panel" aria-label="채팅방">
+      <h2>채팅방</h2>
+      <div id="rooms" class="room-list"></div>
+      <div class="user-info"><span class="field-label">현재 사용자</span><strong id="actor-name">불러오는 중</strong></div>
+    </nav>
+
+    <section class="chat-panel" aria-labelledby="room-title">
+      <header class="room-head">
+        <div><p class="field-label" id="room-context">예약 채팅</p><h1 id="room-title">개인 채팅</h1></div>
+        <button id="refresh" type="button" class="quiet">새로고침</button>
+      </header>
+      <div id="messages" class="messages" role="log" aria-label="대화 기록" aria-live="polite" aria-relevant="additions"></div>
+      <div id="pending"></div>
+      <div id="chat-notice" class="inline-notice" role="status" hidden></div>
+      <div class="compose">
+        <div class="suggestions"><button type="button" class="chip" id="list-reservations">전체 예약 보여줘</button></div>
+        <div id="draft-panel" hidden>
+          <span id="draft-title"></span>
+          <button id="save-draft" class="button" type="button">이 방에 저장</button>
+        </div>
+        <form id="chat-form">
+          <label for="message" class="sr-only">채팅 메시지</label>
+          <textarea name="message" id="message" maxlength="2000" rows="2" placeholder="예약 이름이나 궁금한 내용을 입력하세요"></textarea>
+          <div id="previews" class="previews" aria-label="이름이 일치하는 예약" hidden></div>
+          <div class="compose-row">
+            <button type="button" id="attach" class="attach">＋ 예약 자료 첨부</button>
+            <button type="submit" id="send" class="button primary">전송</button>
+          </div>
+        </form>
+      </div>
+      <input type="file" id="upload" class="sr-only" tabindex="-1" accept=".png,.jpg,.jpeg,.pdf,.txt">
+    </section>
+
+    <aside class="reservation-panel" aria-label="예약 상세">
+      <div class="aside-head"><h2>예약 상세</h2><span id="reservation-count" class="count"></span></div>
+      <label for="reservation" class="field-label">예약 선택</label>
+      <select id="reservation"></select>
+      <div id="reservation-detail"></div>
+      <div id="calc-actions" class="actions-inline" hidden>
+        <button type="button" class="chip" data-query="무료 취소 기한">무료 취소 기한</button>
+        <button type="button" class="chip" data-query="취소 수수료">취소 수수료</button>
+      </div>
+      <section id="next-actions" aria-label="다음 행동" hidden></section>
+      <section id="manage" hidden>
+        <h3>예약 처리</h3>
+        <p id="action-access" class="subtle" hidden></p>
+        <button id="go-to-room" type="button" class="chip" hidden>관리하는 채팅방 열기</button>
+        <div class="action-list">
+          <button type="button" class="button" data-action="guide_management_page">예약 관리 안내 열기</button>
+          <button type="button" class="button" data-action="cancel_intent">취소할 생각이에요</button>
+          <button type="button" class="button" data-action="user_reported_done">취소했다고 보고</button>
+          <button type="button" class="button" id="confirm-upload">취소 확인서 첨부</button>
+        </div>
+        <section id="management-guide" class="card" aria-live="polite" hidden></section>
+        <h3>처리 이력</h3>
+        <ol id="history" class="history"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="tools" aria-labelledby="tools-title">
+    <div class="dialog-head">
+      <div><p class="field-label">시연 전용</p><h2 id="tools-title">테스트 도구</h2></div>
+      <button id="close-tools" type="button" class="button" autofocus>닫기</button>
+    </div>
+    <div class="tool-content">
+      <p id="tool-notice" class="inline-notice" role="status" hidden></p>
+      <section class="tool-group">
+        <h3>사용자와 시각</h3>
+        <label for="test-actor">테스트 사용자</label><select id="test-actor"></select>
+        <label for="test-clock">테스트 시각 <small>한국 시간</small></label>
+        <form id="clock-form" class="tool-row">
+          <input id="test-clock" required type="datetime-local" step="1">
+          <button class="button" type="submit">시각 적용</button>
+        </form>
+        <p id="current-clock" class="subtle"></p>
+      </section>
+      <section class="tool-group">
+        <h3>모의 예약 수신</h3>
+        <p class="subtle" id="inject-hint">‘사용자’의 개인 채팅에서 제주 렌터카(R06) 수신을 시험할 수 있습니다.</p>
+        <button id="inject-event" aria-describedby="inject-hint" type="button" class="button">렌터카 이벤트 주입</button>
+      </section>
+      <details class="tool-group">
+        <summary>테스트 파일 다운로드</summary>
+        <ul id="fixtures" class="download-list"></ul>
+      </details>
+      <details class="tool-group" id="log-section">
+        <summary>실행 내역 <span id="log-count" class="count"></span></summary>
+        <ul id="logs" class="logs"></ul>
+      </details>
+      <section class="tool-group">
+        <h3>테스트 초기화</h3>
+        <p class="subtle">시연 중 기록한 대화와 변경 사항을 지우고 처음 예약과 기준 시각을 복원합니다.</p>
+        <button id="reset" class="button danger" type="button">초기 상태로 복원</button>
+      </section>
+    </div>
+  </dialog>
+  <div id="loading-status" class="sr-only" role="status" aria-live="polite"></div>
+</body>
+</html>
