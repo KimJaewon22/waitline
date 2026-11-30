@@ -12,3 +12,15 @@ output/
 *secret*.json
 credentials*.json
 *.db
+
+# Local database sidecars and execution logs
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Local handoff files
+be-my-agent-team4.zip
+team4-web.patch
