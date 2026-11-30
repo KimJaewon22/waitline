@@ -1,0 +1,51 @@
+"""MCP 서버 진입점. 실행: python -m mcp_server.server
+
+계약(contracts.tool_specs)의 모든 도구를 각 모듈 핸들러에 연결해 등록한다.
+MCP SDK(`mcp` 패키지, Python 3.10+)는 서버를 실제로 띄울 때만 import 한다.
+"""
+from __future__ import annotations
+
+from typing import Callable, Dict
+
+from contracts.tool_specs import TOOL_SPECS
+
+from .calc.tools import HANDLERS as CALC
+from .chat.tools import HANDLERS as CHAT
+from .extract.tools import HANDLERS as EXTRACT
+from .store.tools import HANDLERS as STORE
+
+
+def all_handlers() -> Dict[str, Callable]:
+    handlers: Dict[str, Callable] = {}
+    for part in (EXTRACT, STORE, CALC, CHAT):
+        dup = handlers.keys() & part.keys()
+        if dup:
+            raise RuntimeError(f"도구 이름 중복: {dup}")
+        handlers.update(part)
+    missing = {t.name for t in TOOL_SPECS} - handlers.keys()
+    if missing:
+        raise RuntimeError(f"핸들러 없는 도구: {missing}")
+    return handlers
+
+
+def build_server():
+    from mcp.server.fastmcp import FastMCP  # 지연 import
+
+    mcp = FastMCP("reservation-wait-agent")
+    handlers = all_handlers()
+    for spec in TOOL_SPECS:
+        fn = handlers[spec.name]
+
+        def make(fn=fn, spec=spec):
+            def tool(args: spec.input_model) -> spec.output_model:  # type: ignore[valid-type]
+                return fn(args)
+            tool.__name__ = spec.name
+            tool.__doc__ = spec.description
+            return tool
+
+        mcp.tool(name=spec.name, description=spec.description)(make())
+    return mcp
+
+
+if __name__ == "__main__":
+    build_server().run()

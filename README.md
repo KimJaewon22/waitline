@@ -1,39 +1,43 @@
-# be-xx-agent — 기존 서류로 새 신청 준비 에이전트
+# be-xx-agent
 
-2026 Be My Agent 공모전 출품작. 새 모집요강과 지난 제출 서류를 대조해
-재사용 가능 여부를 판정하고, 사진·파일명을 새 규격에 맞춰 준다.
+일행의 참석 응답을 기다리는 동안, 예약의 취소·변경 기한을 계산해 "기다려도 되는 마지막 시점"을 알려주는 에이전트. (AI 에이전트 공모전 출품작)
 
-## 폴더 구조
+원칙: 날짜·금액 계산, 권한 검사, 저장은 코드(MCP 도구)가 하고, LLM은 의도 파악과 도구 선택만 한다.
+모든 시간은 Asia/Seoul(KST). `datetime.now()` 직접 호출 금지 → `contracts.clock.now()` 사용.
 
-```
-docprep/            에이전트가 쓸 도구(기능) 모음
-  photo.py          증명사진 크기·용량·형식 변환
-  filename.py       공고 규칙대로 파일명 만들기
-tests/              기능별 자동 테스트 (같은 입력 → 같은 결과 확인)
-requirements.txt    필요한 라이브러리 목록
-```
-
-## 처음 실행하기 (Windows PowerShell)
-
+## Python 설치 (3.11 이상 필수)
+`.python-version` 과 `pyproject.toml`(`requires-python >=3.11`)에 명시되어 있다.
 ```powershell
-cd "프로젝트 폴더 경로"
-python -m venv .venv              # 이 프로젝트 전용 파이썬 환경 만들기 (처음 한 번)
-.\.venv\Scripts\Activate.ps1      # 전용 환경 켜기 (작업할 때마다)
-pip install -r requirements.txt   # 라이브러리 설치 (처음 한 번)
-python -m pytest -v               # 테스트 실행 → 모두 PASSED면 성공
+winget install Python.Python.3.11   # 또는 https://www.python.org/downloads/
+py -3.11 --version                  # 3.11.x 확인
 ```
 
-`Activate.ps1` 실행이 막히면 먼저 아래를 한 번 실행:
-
+## 실행 방법
 ```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m pytest -q                 # 계약 테스트 통과, 시나리오 T01~T28 은 skip
+python -m mcp_server.server         # MCP 서버 (Python 3.10+, 도구 구현은 TODO)
 ```
+`.env.example` 을 `.env` 로 복사해 키를 채운다 (`.env` 는 커밋 금지).
 
-## 진행 상황
+## 폴더와 담당
+| 폴더 | 내용 | 담당 |
+|---|---|---|
+| `contracts/` | 모델·도구 스펙·clock·실행 내역·seed | 팀장만 수정 (CODEOWNERS) |
+| `mcp_server/extract/` | 자료 분석 | 팀원1 |
+| `mcp_server/store/` | 예약·권한·참석·대기 작업, DB, 스케줄러 | 팀원2 |
+| `mcp_server/calc/` | 기한·비용·영향 계산 (계산 엔진) | 팀장 |
+| `mcp_server/chat/` | 카드·알림 전달 | 팀원3 |
+| `agent/` | 시스템 프롬프트, 도구 사용 규칙 | 팀장 |
+| `web/` | 웹 채팅 시연, 테스트 도구 | 팀원3 |
+| `testdata/` | R01~R06 원본, seed 기준 | 팀장 |
+| `tests/` | 기능별 테스트, `tests/scenarios/test_T01~T28.py` | 각 담당 |
+| `docs/` | 기획서, 시나리오, 업무 분담표 | 팀장 |
 
-- [x] 사진 규격 변환 (`photo.py`)
-- [x] 파일명 규칙 적용 (`filename.py`)
-- [ ] 모집요강 PDF 글자 추출
-- [ ] 발급일 판정 (테스트 시나리오 공유 후 규칙 확정)
-- [ ] 공고 조건 추출 (언어모델)
-- [ ] MCP 도구로 묶기 → 카카오 빌더 연결
+## 브랜치 규칙
+- 기능 작업은 `feat/*` 브랜치에서 한다.
+- `main` 은 PR로만 병합하며, 병합은 팀장이 한다. 직접 푸시·강제 푸시 금지.
+- `contracts/` 변경은 팀장에게 요청한다.
+- 이전 프로젝트(docprep) 코드는 `legacy-main` 브랜치에 보존되어 있다.
