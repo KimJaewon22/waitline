@@ -1,11 +1,16 @@
 """calc 도구 묶음 (담당: 팀장). 시그니처는 contracts/tool_specs.py 를 따른다. 구현은 TODO."""
 from __future__ import annotations
 
+from typing import List
+
+from contracts import clock
+from contracts.execution_log import ExecutionRecord
 from contracts.tool_specs import (
     CompareOptionsIn,
     CompareOptionsOut,
     CostIn,
     CostOut,
+    ErrorCode,
     ImpactOut,
     LastWaitIn,
     LastWaitOut,
@@ -14,17 +19,77 @@ from contracts.tool_specs import (
     TravelFeasibilityOut,
 )
 
+from .data import get_data_source
+from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, cancel_fee_at
+
+
+def _load(actor_id: str, reservation_id: str):
+    """권한·존재 검사. 없는 예약과 접근 불가 예약을 구분하지 않는다(존재 여부 비노출, T26)."""
+    ds = get_data_source()
+    r = ds.get_reservation(reservation_id)
+    if r is None or not ds.can_access(actor_id, r):
+        return None, ErrorCode.PERMISSION_DENIED
+    return r, None
+
+
+def _fail(out_cls, tool: str, args, code: ErrorCode):
+    msg = "접근할 수 없는 예약입니다."
+    return out_cls(ok=False, error=msg, error_code=code, record=ExecutionRecord(
+        tool=tool, input_summary=f"reservation_id={args.reservation_id}", ok=False,
+        error=msg, actor_id=args.actor_id))
+
+
+def report_for(reservation, ds=None, now=None) -> DeadlineReport:
+    ds = ds or get_data_source()
+    return calc_deadlines(
+        reservation, ds.trip_attendances(reservation.trip_id) if reservation.trip_id else [],
+        ds.trip_conditions(reservation.trip_id) if reservation.trip_id else [],
+        now=now, buffer_minutes=ds.buffer_minutes)
+
 
 def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
-    """결정 항목별 실제 마감·권장 처리 시각 계산  (관련: T12, T13, T15, T16, T17)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("calc_last_wait")
+    """결정 항목별 실제 마감·권장 처리 시각 계산  (관련: T12, T13, T15, T16, T17)
+
+    LastWaitOut 은 값 하나만 담을 수 있어 취소 결정의 기한을 대표값으로 돌려주고,
+    모든 결정 항목의 기한은 reasoning 과 record.after 에 항목별로 싣는다.
+    """
+    r, code = _load(args.actor_id, args.reservation_id)
+    if r is None:
+        return _fail(LastWaitOut, "calc_last_wait", args, code)
+    ds = get_data_source()
+    report = report_for(r, ds)
+    cancel = report.get(DecisionKind.CANCEL)
+    reasoning: List[str] = []
+    for d in report.decisions:
+        reasoning.append(f"[{d.label}/{d.status.value}] " + " ".join(d.reasoning))
+    after = {"decisions": [d.model_dump(mode="json") for d in report.decisions]}
+    rec = ExecutionRecord(tool="calc_last_wait", input_summary=f"reservation_id={r.id}",
+                          ok=True, after=after, sources=[r.source], actor_id=args.actor_id)
+    missing = [m for d in report.decisions for m in d.missing_info]
+    return LastWaitOut(
+        ok=True, last_wait_at=cancel.last_wait_at, deadline_at=cancel.deadline_at,
+        applied_tier=cancel.applied_tier, buffer_minutes=report.buffer_minutes,
+        reasoning=reasoning + ([f"확인 필요: {', '.join(missing)}"] if missing else []), record=rec)
 
 
 def calc_cost(args: CostIn) -> CostOut:
     """특정 시점의 취소·변경 비용 계산  (관련: T14, T15)"""
-    # TODO: 구현 — 권한 검사·계산·저장은 코드로, 실행 내역(ExecutionRecord)을 남길 것
-    raise NotImplementedError("calc_cost")
+    r, code = _load(args.actor_id, args.reservation_id)
+    if r is None:
+        return _fail(CostOut, "calc_cost", args, code)
+    at = clock.to_kst(args.at) if args.at else clock.now()
+    fee = cancel_fee_at(r, at)
+    if fee is None:
+        msg = "해당 시점의 취소 수수료 규정이 없어 비용을 계산할 수 없다(확인 필요: 취소 규정)."
+        return CostOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO, record=ExecutionRecord(
+            tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
+            ok=False, error=msg, actor_id=args.actor_id))
+    refund = (r.amount_krw - fee) if r.amount_krw is not None else 0
+    per = (r.amount_krw // r.party_size) if (r.amount_krw is not None and r.party_size) else 0
+    return CostOut(ok=True, fee_krw=fee, refund_krw=max(refund, 0), per_person_krw=per,
+                   record=ExecutionRecord(tool="calc_cost", input_summary=f"reservation_id={r.id} at={at.isoformat()}",
+                                          ok=True, after={"fee_krw": fee}, sources=[r.source],
+                                          actor_id=args.actor_id))
 
 
 def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:

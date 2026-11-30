@@ -9,9 +9,37 @@ R02 기준 시각을 17:29:59 → 17:30 → 18:00으로 변경한다. 여유 시
 
 (출처: docs/scenario.md. 구현 전이므로 skip.)
 """
-import pytest
+from contracts import clock, seed
+from contracts.tool_specs import CostIn
+from mcp_server.calc.deadlines import DecisionKind, DecisionStatus
+from mcp_server.calc.tools import calc_cost, report_for
+from tests.calc_support import ds, kst  # noqa: F401
 
 
-@pytest.mark.skip(reason="미구현: T15 마감 경계·여유 시간")
-def test_T15_deadline_boundary_buffer():
-    raise NotImplementedError
+def _cancel(ds, now):
+    clock.set_now(now)
+    return report_for(ds.get_reservation("R02"), ds).get(DecisionKind.CANCEL)
+
+
+def test_T15_boundary_17_29_59_17_30_18_00(ds):
+    d = _cancel(ds, kst(12, 10, 17, 29, 59))
+    assert d.last_wait_at == kst(12, 10, 17, 30) and not d.recommended_reached
+    assert d.status == DecisionStatus.OPEN
+
+    d = _cancel(ds, kst(12, 10, 17, 30))
+    assert d.recommended_reached and d.status == DecisionStatus.RECOMMENDED_REACHED
+    assert d.deadline_at == kst(12, 10, 18)  # 실제 마감은 아직
+
+    d = _cancel(ds, kst(12, 10, 18, 0))  # 무료 취소 종료, 다음 구간 적용
+    assert d.applied_tier.fee_krw == 20_000 and d.current_fee_krw == 20_000
+    assert d.deadline_at == kst(12, 11, 18)
+    out = calc_cost(CostIn(actor_id=seed.JISU, reservation_id="R02"))  # at 기본 = clock.now()
+    assert out.ok and out.fee_krw == 20_000
+
+
+def test_T15_buffer_15_minutes(ds):
+    ds.buffer_minutes = 15
+    d = _cancel(ds, seed.BASE_TIME)
+    assert d.last_wait_at == kst(12, 10, 17, 45)  # 권장 시각
+    assert d.deadline_at == kst(12, 10, 18, 0)  # 실제 마감은 그대로
+    assert d.buffer_minutes == 15
