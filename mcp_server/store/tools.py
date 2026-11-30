@@ -309,14 +309,28 @@ def _trip_allowed(conn, actor, context_room, trip_id):
 
 
 def record_attendance(args: RecordAttendanceIn) -> AttendanceOut:
+    """Only the user confirms yes/no. A trip member may relay a new reply time (T12, T18)."""
+    proxy = args.actor_id != args.user_id
     with db.connect() as conn:
-        if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id) or args.actor_id != args.user_id:
+        if (not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id)
+                or (proxy and not _trip_allowed(conn, args.user_id, args.room_id, args.trip_id))):
             return _error(AttendanceOut, "record_attendance", args.actor_id)
         row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?", (args.trip_id, args.user_id)).fetchone()
         old = Attendance.model_validate_json(row[0]) if row else None
+        if proxy:
+            # A relayed message cannot confirm, decline or reopen someone else's answer.
+            if args.status != AttendanceStatus.PENDING:
+                return _error(AttendanceOut, "record_attendance", args.actor_id)
+            if args.expected_reply_at is None:
+                return _error(AttendanceOut, "record_attendance", args.actor_id, ErrorCode.INVALID_INPUT)
+            if old and old.status != AttendanceStatus.PENDING:
+                return _error(AttendanceOut, "record_attendance", args.actor_id, ErrorCode.CONFLICT)
+        expected = args.expected_reply_at
+        if expected is None and args.status == AttendanceStatus.PENDING and old:
+            expected = old.expected_reply_at  # keep the known reply time
         item = Attendance(trip_id=args.trip_id, room_id=args.room_id or (old.room_id if old else None),
                           user_id=args.user_id, status=args.status,
-                          expected_reply_at=args.expected_reply_at,
+                          expected_reply_at=expected,
                           responded_at=clock.now() if args.status != AttendanceStatus.PENDING else None)
         conn.execute("INSERT INTO attendances VALUES (?,?,?) ON CONFLICT(trip_id,user_id) DO UPDATE SET payload=excluded.payload",
                      (item.trip_id, item.user_id, item.model_dump_json()))
@@ -328,7 +342,11 @@ def record_attendance(args: RecordAttendanceIn) -> AttendanceOut:
                         and reservation and reservation.trip_id == item.trip_id):
                     _end_task(conn, task, "reply_received")
         rows = [Attendance.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM attendances WHERE trip_id=?", (args.trip_id,))]
-        return AttendanceOut(attendances=rows, record=_record("record_attendance", args.actor_id, True))
+        before = old.model_dump(mode="json") if old else None
+        after = {**item.model_dump(mode="json"), "recorded_by": args.actor_id,
+                 "relayed": proxy}
+        return AttendanceOut(attendances=rows, record=_record("record_attendance", args.actor_id, True,
+                                                              before=before, after=after))
 
 
 def get_attendance(args: TripIdIn) -> AttendanceOut:
@@ -421,20 +439,62 @@ def list_wait_tasks(args: ListWaitTasksIn) -> WaitTaskOut:
         return WaitTaskOut(tasks=tasks, record=_record("list_wait_tasks", args.actor_id, True))
 
 
+def _buffer_minutes():
+    """The user-adjustable buffer lives on the calculation data source (T15)."""
+    from mcp_server.calc.data import get_data_source
+    return getattr(get_data_source(), "buffer_minutes", seed.BUFFER_MINUTES)
+
+
 def _deadline_content(reservation, now):
+    """Reminder content from the calculation engine, so chat and calc agree."""
+    from mcp_server.calc.deadlines import DecisionKind, calc_deadlines
+
+    buffer = _buffer_minutes()
+    cancel = calc_deadlines(reservation, [], [], now=now, buffer_minutes=buffer).get(DecisionKind.CANCEL)
+    content = {"at": now.isoformat(), "buffer_minutes": buffer,
+               "current_fee_krw": cancel.current_fee_krw if cancel else None,
+               "current_deadline_at": cancel.deadline_at.isoformat() if cancel and cancel.deadline_at else None,
+               "current_recommended_at": cancel.last_wait_at.isoformat() if cancel and cancel.last_wait_at else None,
+               "cancel_status": cancel.status.value if cancel else None}
     tiers = sorted(reservation.policy.cancel, key=lambda t: t.deadline)
     free = next((tier for tier in tiers if tier.fee_krw == 0), None)
     if free is None:
-        return {"status": "condition_unknown", "at": now.isoformat()}
+        return {"status": "condition_unknown", **content}
     remaining = now < free.deadline
     return {"status": "awaiting_reply" if remaining else "free_cancellation_ended",
-            "at": now.isoformat(), "recommended_at": (free.deadline - timedelta(minutes=seed.BUFFER_MINUTES)).isoformat(),
-            "deadline_at": free.deadline.isoformat(), "fee_krw": 0 if remaining else None}
+            "recommended_at": (free.deadline - timedelta(minutes=buffer)).isoformat(),
+            "deadline_at": free.deadline.isoformat(), "fee_krw": content["current_fee_krw"], **content}
+
+
+def _run_due_task(conn, task, now):
+    reservation = _reservation(conn, task.reservation_id)
+    if not reservation:
+        _end_task(conn, task, "reservation_missing")
+        return
+    if (reservation.location.kind != LocationKind.ROOM
+            or reservation.location.room_id != task.room_id):
+        _end_task(conn, task, "reservation_location_changed")
+        return
+    row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?",
+                       (reservation.trip_id, task.target_user_id)).fetchone() if task.target_user_id else None
+    attendance = Attendance.model_validate_json(row[0]) if row else None
+    if attendance and attendance.status != AttendanceStatus.PENDING:
+        _end_task(conn, task, "reply_received")
+        return
+    key = dedupe.notification_key(task.room_id, None, "wait_unanswered", task.reservation_id, task.id)
+    content = _deadline_content(reservation, now)
+    content["target_user_id"] = task.target_user_id
+    conn.execute("INSERT OR IGNORE INTO notification_outbox VALUES (?,?,?,?,?,?,?)",
+                 (key, task.id, task.room_id, task.reservation_id,
+                  json.dumps(content, ensure_ascii=False), "pending", now.isoformat()))
+    task.status = WaitTaskStatus.DONE
+    task.payload = {"notification_key": key, **content}
+    conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
 
 
 def run_due_wait_tasks(args: RunDueIn) -> WaitTaskOut:
     now = clock.now()
-    changed = []
+    changed, failed = [], []
     with db.connect() as conn:
         if args.room_id is not None and not _member(conn, args.actor_id, args.room_id):
             return _error(WaitTaskOut, "run_due_wait_tasks", args.actor_id)
@@ -443,33 +503,24 @@ def run_due_wait_tasks(args: RunDueIn) -> WaitTaskOut:
                     or (args.room_id is not None and task.room_id != args.room_id)
                     or not _member(conn, args.actor_id, task.room_id)):
                 continue
-            reservation = _reservation(conn, task.reservation_id)
-            if not reservation:
-                _end_task(conn, task, "reservation_missing")
-                changed.append(task)
-                continue
-            if (reservation.location.kind != LocationKind.ROOM
-                    or reservation.location.room_id != task.room_id):
-                _end_task(conn, task, "reservation_location_changed")
-                changed.append(task)
-                continue
-            row = conn.execute("SELECT payload FROM attendances WHERE trip_id=? AND user_id=?",
-                               (reservation.trip_id, task.target_user_id)).fetchone() if task.target_user_id else None
-            attendance = Attendance.model_validate_json(row[0]) if row else None
-            if attendance and attendance.status != AttendanceStatus.PENDING:
-                _end_task(conn, task, "reply_received")
-                changed.append(task)
-                continue
-            key = dedupe.notification_key(task.room_id, None, "wait_unanswered", task.reservation_id, task.id)
-            content = _deadline_content(reservation, now)
-            content["target_user_id"] = task.target_user_id
-            conn.execute("INSERT OR IGNORE INTO notification_outbox VALUES (?,?,?,?,?,?,?)",
-                         (key, task.id, task.room_id, task.reservation_id,
-                          json.dumps(content, ensure_ascii=False), "pending", now.isoformat()))
-            task.status = WaitTaskStatus.DONE
-            task.payload = {"notification_key": key, **content}
-            conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+            # One failing task must not stop the others or leave half-written state.
+            conn.execute("SAVEPOINT wait_task")
+            try:
+                _run_due_task(conn, task, now)
+                conn.execute("RELEASE SAVEPOINT wait_task")
+            except Exception as exc:  # recorded as FAILED, never shown as success
+                conn.execute("ROLLBACK TO SAVEPOINT wait_task")
+                conn.execute("RELEASE SAVEPOINT wait_task")
+                task.status = WaitTaskStatus.FAILED
+                task.payload = {"error": f"{type(exc).__name__}: {exc}", "failed_at": now.isoformat()}
+                conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
+                failed.append(task.id)
             changed.append(task)
+    if failed:
+        message = "wait task failed: " + ", ".join(failed)
+        return WaitTaskOut(ok=False, error=message, error_code=ErrorCode.TOOL_FAILURE, tasks=changed,
+                           record=_record("run_due_wait_tasks", args.actor_id, False, error=message,
+                                          after={"failed_task_ids": failed}))
     return WaitTaskOut(tasks=changed, record=_record("run_due_wait_tasks", args.actor_id, True))
 
 
@@ -555,8 +606,11 @@ def retry_wait_task(args: WaitTaskIdIn) -> WaitTaskOut:
             return WaitTaskOut(tasks=[task], deduplicated=True,
                                record=_record("retry_wait_task", args.actor_id, True))
         task.status = WaitTaskStatus.PENDING
+        task.payload = {"retried_after": task.payload.get("error")}
         conn.execute("UPDATE wait_tasks SET payload=? WHERE id=?", (task.model_dump_json(), task.id))
-    return run_due_wait_tasks(RunDueIn(actor_id=args.actor_id, room_id=task.room_id))
+    result = run_due_wait_tasks(RunDueIn(actor_id=args.actor_id, room_id=task.room_id))
+    result.tasks = [t for t in result.tasks if t.id == task.id] or result.tasks
+    return result
 
 
 HANDLERS = {name: globals()[name] for name in (
