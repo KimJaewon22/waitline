@@ -6,6 +6,7 @@ from contracts.execution_log import ExecutionRecord
 from contracts.tool_specs import ExtractIn
 from mcp_server.chat.service import demo
 from mcp_server.extract import tools as extract
+from mcp_server.extract.reader import ROOT
 from .conversation import action, available
 from .drafts import Draft
 
@@ -37,7 +38,10 @@ def upload(actor, room, name, data, purpose, rid, test_mode, on_draft=None):
     suffix = Path(name).suffix.lower()
     if suffix not in {".pdf", ".jpg", ".jpeg", ".png", ".txt"}:
         raise ValueError("예약 자료는 PNG, JPG, PDF 또는 TXT로 올려 주세요.")
-    with TemporaryDirectory() as folder:
+    # 추출기는 허용 폴더(uploads/) 밖의 파일을 읽지 않으므로 임시 폴더도 그 아래에 둔다.
+    staging = ROOT / "uploads"
+    staging.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=staging) as folder:
         path = Path(folder) / ("attachment" + suffix)
         path.write_bytes(data)
         try:
