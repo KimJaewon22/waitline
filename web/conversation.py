@@ -20,6 +20,13 @@ ACTION_LABELS = {
 }
 
 
+STATUS_LABELS = {
+    "open": "마감 전", "recommended_reached": "권장 처리 시각 도달", "passed": "마감 지남",
+    "keepable": "유지 가능", "wait_ok": "답변을 기다려도 됨", "reply_time_adjust": "답변 시각 조정 필요",
+    "condition_unmet": "진행 조건 미충족", "missing_info": "확인 필요",
+}
+
+
 def available(actor, room):
     return demo.state(actor, room)["reservations"] if room else demo.overview(actor)
 
@@ -118,8 +125,12 @@ def respond(actor, room, text, rid=None):
                     times.append("권장 " + decision.last_wait_at.strftime("%m/%d %H:%M"))
                 if decision.deadline_at:
                     times.append("마감 " + decision.deadline_at.strftime("%m/%d %H:%M"))
-                detail = " · ".join(times) or " ".join(decision.missing_info or decision.reasoning)
-                lines.append(f"{decision.label} — {detail or decision.status}")
+                # 날짜가 있어도 판정을 함께 보여준다. 판정이 빠지면 '기다려도 되는지'를 알 수 없다.
+                verdict = STATUS_LABELS.get(decision.status, decision.status)
+                parts = [verdict] + times
+                if not times:
+                    parts.append(" ".join(decision.missing_info or decision.reasoning))
+                lines.append(f"{decision.label} — " + " · ".join(p for p in parts if p))
             demo.add_text(actor, room, "\n".join(lines) or result.error or "등록된 기한이 없어요.", sender="assistant", source="calc_last_wait")
             return
         if matches or text_key in {"보여줘","예약조회","상세보기", "조회"}:
