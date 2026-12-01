@@ -52,12 +52,17 @@ def test_calculation_clock_and_upload_handling(browser):
     files = browser.get("/api/fixtures").json()["files"]
     for f in files:
         assert browser.get(f["url"]).status_code == 200
-    reply = browser.post("/api/upload", files={"file":("unrelated.txt", b"unseen")}).json()
-    assert reply["messages"][-1]["source"] == "동봉 테스트 자료 대조"
-    assert "분석하거나 저장할 수 없" in reply["notice"]
-    draft = browser.post("/api/upload", files={"file":("renamed.png",(FIXTURES/"R01/confirmation.png").read_bytes())}).json()
-    assert draft["messages"][-2]["card"]["id"] == "R01"
-    assert "동봉 자료" in draft["notice"]
+    # 추출기가 연결되어 있으므로 예약 확인서가 아닌 파일은 분석 실패로 거부된다.
+    reply = browser.post("/api/upload", files={"file":("unrelated.txt", b"unseen")})
+    assert reply.status_code == 400 and "예약 정보를 찾지 못했습니다" in reply.json()["detail"]
+    # 이미지 전사 백엔드는 아직 없다: 성공한 것처럼 보이지 않고 안내와 함께 거부한다.
+    image = browser.post("/api/upload", files={"file":("renamed.png",(FIXTURES/"R01/confirmation.png").read_bytes())})
+    assert image.status_code == 400 and "전사 백엔드" in image.json()["detail"]
+    # 텍스트 확인서는 실제로 분석되어 예약 초안 안내가 돌아온다.
+    parsed = browser.post("/api/upload", files={"file":("renamed.txt",(FIXTURES/"R01/confirmation.txt").read_bytes())})
+    assert parsed.status_code == 200
+    assert parsed.json()["messages"][-1]["source"] == "extract_reservation"
+    assert "분석된 예약 초안" in parsed.json()["notice"]
     assert browser.post("/api/test/reset", json={}).json()["now"] == seed.BASE_TIME.isoformat()
 
 

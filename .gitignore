@@ -12,6 +12,8 @@ output/
 *secret*.json
 credentials*.json
 *.db
+.cache/
+uploads/
 
 # Local database sidecars and execution logs
 *.db-*
