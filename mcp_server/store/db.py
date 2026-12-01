@@ -57,6 +57,7 @@ def init_db(path: str = "data.db") -> None:
         CREATE TABLE IF NOT EXISTS action_records (
             id TEXT PRIMARY KEY, payload TEXT NOT NULL, dedupe_key TEXT UNIQUE
         );
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS clock_state (
             id INTEGER PRIMARY KEY CHECK (id = 1), override_at TEXT
         );
@@ -82,7 +83,7 @@ def reset_to_seed() -> None:
     init_db(str(_path))
     with connect() as conn:
         for table in ("notifications", "notification_outbox", "wait_tasks", "action_records", "reservation_history",
-                      "reservations", "attendances", "conditions", "rooms", "users"):
+                      "reservations", "attendances", "conditions", "rooms", "users", "settings"):
             conn.execute(f"DELETE FROM {table}")
         for item in seed.USERS:
             conn.execute("INSERT INTO users VALUES (?, ?)", (item.id, item.model_dump_json()))
@@ -103,8 +104,20 @@ def reset_to_seed() -> None:
 
 class StoreDataSource:
     """Live, read-only adapter for the calculation engine's existing interface."""
-    buffer_minutes = seed.BUFFER_MINUTES
     travel_lookup = None
+
+    @property
+    def buffer_minutes(self):
+        """User-adjustable handling buffer (set_buffer_minutes). Defaults to the seed value."""
+        with connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
+        return int(row[0]) if row else seed.BUFFER_MINUTES
+
+    @buffer_minutes.setter
+    def buffer_minutes(self, minutes):
+        with connect() as conn:
+            conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(int(minutes)),))
 
     def get_reservation(self, reservation_id):
         with connect() as conn:

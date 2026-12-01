@@ -13,7 +13,7 @@ from contracts import clock, seed
 from contracts.models import AttendanceStatus, ConditionKind, Source, SourceKind
 from contracts.tool_specs import (CompareOptionsIn, CorrectReservationIn, CostIn, ErrorCode, LastWaitIn,
                                  MoveLocationIn, OptionKind, OptionSpec, RecordAttendanceIn,
-                                 ReservationIdIn, SetConditionIn, TravelFeasibilityIn, TripIdIn)
+                                 ReservationIdIn, SetBufferIn, SetConditionIn, TravelFeasibilityIn, TripIdIn)
 from mcp_server.calc.data import get_data_source, set_data_source
 from mcp_server.chat.service import demo
 from mcp_server.server import all_handlers
@@ -249,7 +249,6 @@ def test_T14_compare_is_read_only_on_real_db(team):
 
 
 def test_T15_boundaries_on_real_db(team):
-    """여유 시간 변경(15분)은 저장 도구가 없어(StoreDataSource.buffer_minutes 는 상수) 여기서 검증하지 않는다."""
     def cancel():
         return decisions("R02", room="G01")["cancel"]
     clock.set_now(datetime(2026, 12, 10, 17, 29, 59, tzinfo=KST))
@@ -259,6 +258,26 @@ def test_T15_boundaries_on_real_db(team):
     clock.set_now(kst(12, 10, 18))  # 무료 취소 종료 -> 다음 구간(수수료 20,000원, 12/11 18:00 까지)
     assert cancel().deadline_at == kst(12, 11, 18)
     assert call("calc_cost", CostIn(actor_id=seed.JISU, room_id="G01", reservation_id="R02")).fee_krw == 20000
+
+
+def test_T15_buffer_15_minutes_through_tool(team):
+    out = call("set_buffer_minutes", SetBufferIn(actor_id=seed.USER, room_id="G01", buffer_minutes=15))
+    assert out.ok and out.record.before == {"buffer_minutes": 30} and out.buffer_minutes == 15
+    assert raw(team, "SELECT value FROM settings WHERE key='buffer_minutes'") == [("15",)]
+    cancel = decisions("R02", room="G01")["cancel"]
+    assert cancel.last_wait_at == kst(12, 10, 17, 45) and cancel.deadline_at == kst(12, 10, 18)  # 실제 마감 불변
+    assert call("calc_last_wait", LastWaitIn(actor_id=seed.USER, room_id="G01", reservation_id="R02")).buffer_minutes == 15
+    clock.set_now(kst(12, 10, 17, 45))
+    assert decisions("R02", room="G01")["cancel"].status == "recommended_reached"
+    # 권한 없는 사용자·잘못된 값은 거절, 값은 유지
+    assert not call("set_buffer_minutes", SetBufferIn(actor_id=seed.COLLEAGUE, room_id="G01", buffer_minutes=5)).ok
+    assert not call("set_buffer_minutes", SetBufferIn(actor_id="u_unknown", buffer_minutes=5)).ok
+    assert raw(team, "SELECT value FROM settings WHERE key='buffer_minutes'") == [("15",)]
+    with pytest.raises(Exception):
+        SetBufferIn(actor_id=seed.USER, buffer_minutes=-1)
+    db.reset_to_seed()  # 테스트 초기화: 30분으로 복원
+    clock.set_now(seed.BASE_TIME)
+    assert decisions("R02", room="G01")["cancel"].last_wait_at == kst(12, 10, 17, 30)
 
 
 def test_T16_uncertain_conditions_on_real_db(team):

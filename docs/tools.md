@@ -21,6 +21,7 @@
 | `record_attendance` | 참석·조건 | RecordAttendanceIn: trip_id, user_id, status, expected_reply_at? | AttendanceOut: attendances | 팀원2 | T11, T12, T20 |
 | `get_attendance` | 참석·조건 | TripIdIn: trip_id | AttendanceOut: attendances | 팀원2 | T11, T12, T13, T20 |
 | `set_condition` | 참석·조건 | SetConditionIn: trip_id, kind, params? | ConditionOut: conditions | 팀원2 | T13 |
+| `set_buffer_minutes` | 참석·조건 | SetBufferIn: buffer_minutes | BufferOut: buffer_minutes | 팀원2 | T15 |
 | `get_conditions` | 참석·조건 | TripIdIn: trip_id | ConditionOut: conditions | 팀원2 | T12, T13 |
 | `calc_last_wait` | 결정 계산 | LastWaitIn: reservation_id | LastWaitOut: decisions, last_wait_at, deadline_at, applied_tier, buffer_minutes, reasoning | 팀장 | T12, T13, T15, T16, T17 |
 | `calc_cost` | 결정 계산 | CostIn: reservation_id, at?, operation? | CostOut: fee_krw, refund_krw, per_person_krw | 팀장 | T14, T15 |

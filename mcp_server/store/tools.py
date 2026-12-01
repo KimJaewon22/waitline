@@ -13,11 +13,11 @@ from contracts.models import (ActionKind, Attendance, AttendanceStatus, Location
                               ManagedLocation, Notification, Reservation, Room,
                               WaitTask, WaitTaskStatus)
 from contracts.tool_specs import (
-    ActionIn, ActionOut, AttendanceOut, CheckDuplicateIn, CheckDuplicateOut,
+    ActionIn, ActionOut, AttendanceOut, BufferOut, CheckDuplicateIn, CheckDuplicateOut,
     ConditionOut, CorrectReservationIn, CreateWaitTaskIn, DuplicateStatus,
     EndWaitTaskIn, ErrorCode, ListReservationsIn, ListReservationsOut,
     ListWaitTasksIn, MoveLocationIn, RecordAttendanceIn, ReservationIdIn,
-    ReservationOut, RunDueIn, SaveReservationIn, SetConditionIn, TripIdIn,
+    ReservationOut, RunDueIn, SaveReservationIn, SetBufferIn, SetConditionIn, TripIdIn,
     WaitTaskIdIn, WaitTaskOut,
 )
 
@@ -400,6 +400,26 @@ def set_condition(args: SetConditionIn) -> ConditionOut:
             after=item.model_dump(mode="json")))
 
 
+def set_buffer_minutes(args: SetBufferIn) -> BufferOut:
+    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30."""
+    with db.connect() as conn:
+        allowed = (_member(conn, args.actor_id, args.room_id) if args.room_id is not None
+                   else conn.execute("SELECT 1 FROM users WHERE id=?", (args.actor_id,)).fetchone() is not None)
+        if not allowed:
+            return _error(BufferOut, "set_buffer_minutes", args.actor_id)
+        row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
+        old = int(row[0]) if row else seed.BUFFER_MINUTES
+        conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(args.buffer_minutes),))
+    from mcp_server.calc.data import InMemoryData, get_data_source
+    source = get_data_source()
+    if isinstance(source, InMemoryData):  # local demo mode keeps the value on the in-memory source
+        source.buffer_minutes = args.buffer_minutes
+    return BufferOut(buffer_minutes=args.buffer_minutes, record=_record(
+        "set_buffer_minutes", args.actor_id, True, before={"buffer_minutes": old},
+        after={"buffer_minutes": args.buffer_minutes}))
+
+
 def get_conditions(args: TripIdIn) -> ConditionOut:
     from contracts.models import Condition
     with db.connect() as conn:
@@ -646,5 +666,5 @@ def retry_wait_task(args: WaitTaskIdIn) -> WaitTaskOut:
 HANDLERS = {name: globals()[name] for name in (
     "check_duplicate", "save_reservation", "correct_reservation", "get_reservation",
     "list_reservations", "move_reservation", "record_reservation_action",
-    "record_attendance", "get_attendance", "set_condition", "get_conditions",
+    "record_attendance", "get_attendance", "set_condition", "get_conditions", "set_buffer_minutes",
     "create_wait_task", "list_wait_tasks", "run_due_wait_tasks", "end_wait_task", "retry_wait_task")}
