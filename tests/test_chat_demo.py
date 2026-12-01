@@ -57,7 +57,9 @@ def test_room_filter_includes_direct_notification_audience_and_private_reservati
         demo.state(seed.USER, "G03")
 
 
-def test_clock_scheduler_reset_and_travel_lookup(monkeypatch):
+def test_clock_scheduler_reset_and_travel_lookup(monkeypatch, tmp_path):
+    from mcp_server.store import db
+    db.init_db(str(tmp_path / "scheduler.sqlite"))
     out = tools.lookup_travel_time(TravelTimeIn(actor_id=seed.USER, origin="제주공항",
                                                destination_reservation_id="R03"))
     assert out.ok and out.travel_minutes == 40 and out.extra_buffer_minutes == 10
@@ -67,7 +69,7 @@ def test_clock_scheduler_reset_and_travel_lookup(monkeypatch):
     assert not tools.lookup_travel_time(TravelTimeIn(actor_id=seed.MOM, origin="제주공항",
                                                      destination_reservation_id="R03")).ok
     at = seed.BASE_TIME.replace(hour=17)
-    assert not demo.set_clock(at)["scheduler_ran"]
+    assert demo.set_clock(at)["scheduler_ran"]
     observed = []
     monkeypatch.setattr("mcp_server.chat.service.scheduler.tick", lambda: observed.append(clock.now()))
     assert demo.set_clock(at)["scheduler_ran"] and observed == [at]

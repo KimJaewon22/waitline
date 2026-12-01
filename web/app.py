@@ -1,7 +1,9 @@
 """심사용 로컬 웹 서버. 세션의 사용자와 방을 기준으로 화면과 도구 호출을 연결한다."""
 from contextlib import asynccontextmanager
 from datetime import datetime
+import json
 import os
+from hmac import compare_digest
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Literal
@@ -17,6 +19,7 @@ from contracts.tool_specs import MockEventIn
 from mcp_server.chat import tools as chat_tools
 from mcp_server.chat.service import demo
 from mcp_server.server import build_server
+from mcp_server.store import tools as store_tools
 from . import conversation, drafts, materials, next_actions
 
 WEB = Path(__file__).resolve().parent
@@ -61,7 +64,7 @@ class Placement(Room):
 def create_app():
     controls = os.getenv("BE_TEST_CONTROLS", "1") != "0"
     sessions = {}
-    mcp = build_server()
+    mcp = build_server(use_store=demo.store_mode == "team")
     mcp.settings.streamable_http_path = "/"
     mcp.settings.stateless_http = True
     mcp.settings.json_response = True
@@ -82,6 +85,28 @@ def create_app():
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and urlsplit(origin).netloc != request.headers.get("host"):
             return JSONResponse({"detail": "현재 시연 화면에서 다시 요청해 주세요."}, status_code=403)
+        if request.url.path.startswith("/mcp"):
+            expected = os.getenv("BE_MCP_TOKEN")
+            trusted = bool(expected and compare_digest(request.headers.get("authorization", ""), "Bearer " + expected))
+            view = sessions.get(request.cookies.get("be_chat_session"))
+            if not trusted and view is None:
+                return JSONResponse({"detail": "인증된 세션이 필요합니다."}, status_code=403)
+            if not trusted and request.method == "POST":
+                try:
+                    body = json.loads(await request.body())
+                except (ValueError, UnicodeDecodeError):
+                    return JSONResponse({"detail": "잘못된 MCP 요청입니다."}, status_code=400)
+                if not isinstance(body, dict):
+                    return JSONResponse({"detail": "잘못된 MCP 요청입니다."}, status_code=400)
+                if body.get("method") == "tools/call":
+                    params = body.get("params")
+                    arguments = params.get("arguments") if isinstance(params, dict) else None
+                    args = arguments.get("args") if isinstance(arguments, dict) else None
+                    if not isinstance(args, dict):
+                        return JSONResponse({"detail": "잘못된 MCP 도구 요청입니다."}, status_code=400)
+                    if args.get("actor_id") != view["actor_id"] or args.get("room_id") != view["room_id"]:
+                        return JSONResponse({"detail": "현재 채팅 세션과 다른 요청입니다."}, status_code=403)
+            return await call_next(request)
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
         key = request.cookies.get("be_chat_session")
@@ -93,7 +118,7 @@ def create_app():
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         if fresh:
-            response.set_cookie("be_chat_session", key, httponly=True, samesite="strict", path="/api")
+            response.set_cookie("be_chat_session", key, httponly=True, samesite="strict", path="/")
         return response
 
     @app.exception_handler(PermissionError)
@@ -114,6 +139,8 @@ def create_app():
 
     def state(view, notice=""):
         actor, room = view["actor_id"], view["room_id"]
+        if demo.store_mode == "team":
+            demo.deliver_wait_outbox()
         raw = demo.state(actor, room)
         names = {u.id: u.name for u in seed.USERS}
         rows = raw["overview"]
@@ -283,11 +310,17 @@ def create_app():
         return FileResponse(materials.FIXTURES / key, filename=name)
 
     @app.post("/api/preview/chat")
-    def first_preview(body: Message):
-        if " ".join(body.text.split()) != f"{seed.R01.name} 보여줘":
-            return {"message": f"지금 조회할 수 있는 예시 문장은 ‘{seed.R01.name} 보여줘’예요."}
-        card = seed.R01.model_dump(mode="json", include={"id","name","use_date","use_end_date","party_size","amount_krw"})
-        card["free_cancel_before"] = next((t.deadline.isoformat() for t in seed.R01.policy.cancel if t.fee_krw == 0), None)
-        return {"card": card}
+    def first_preview(request: Request, body: Message):
+        view = request.state.view
+        if demo.store_mode == "team":
+            result = store_tools.search_reservations(view["actor_id"], body.text, view["room_id"])
+            if not result.ok:
+                raise PermissionError("현재 채팅에서 예약을 조회할 수 없습니다.")
+            rows = [r.model_dump(mode="json") for r in result.reservations]
+        else:
+            rows = [r for r in demo.state(view["actor_id"], view["room_id"])["reservations"]
+                    if store_tools.matches_reservation_name(body.text, r["name"])]
+        return {"candidates": [{k: r[k] for k in ("id", "name", "use_date", "vendor", "location")}
+                               for r in rows]}
 
     return app

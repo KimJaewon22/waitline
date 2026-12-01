@@ -17,8 +17,9 @@ py -3.11 --version                  # 3.11.x 확인
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python -m pytest -q                 # 계약 테스트 통과, 시나리오 T01~T28 은 skip
-python -m mcp_server.server         # MCP 서버 (Python 3.10+, 도구 구현은 TODO)
+python -m pytest -q                 # 계약 및 구현된 시나리오 테스트
+python -m mcp_server.server         # MCP 서버
+python -m mcp_server.store.scheduler # 별도 프로세스: 대기 작업 실행 (웹 테스트 시각을 DB로 따라감)
 ```
 `.env.example` 을 `.env` 로 복사해 키를 채운다 (`.env` 는 커밋 금지).
 

@@ -27,6 +27,7 @@ let choseReservation = false;
 let pendingUpload;
 let busy = false;
 let sequence = 0;
+let previewRevision = 0;
 let clockEdited = false;
 let wantedScroll = false;
 
@@ -411,11 +412,23 @@ function render(next) {
   setEnabled();
 }
 
-function updatePreviews() {
+async function updatePreviews() {
+  const revision = ++previewRevision;
   const list = byId("previews");
   list.replaceChildren();
   const text = byId("message").value.trim();
-  const found = state && text ? state.reservations.filter(item => item.name.includes(text) || item.id.toLowerCase() === text.toLowerCase()) : [];
+  list.hidden = true;
+  if (!state || !text) return;
+  let found;
+  try {
+    const response = await fetch("/api/preview/chat", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (!response.ok) return;
+    found = (await response.json()).candidates || [];
+  } catch (_) {
+    return;
+  }
+  if (revision !== previewRevision) return;
   list.hidden = found.length === 0;
   for (const item of found) {
     const button = el("button", [item.name, formatTime(item.use_date, dayFmt), item.vendor, locationLabel(item.location)].filter(Boolean).join(" · "));

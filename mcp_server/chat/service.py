@@ -112,13 +112,47 @@ class DemoState:
         with self.lock:
             clock.set_now(at)
             try:
+                if self.store_mode == "team":
+                    # A separately running scheduler process follows the same test time.
+                    db.save_clock_override(clock.now())
                 scheduler.tick()
-                ran, message = True, "시각을 변경하고 대기 작업을 확인했습니다."
+                ran, message = True, "시각을 변경하고 스케줄러에서 대기 작업을 확인했습니다."
             except NotImplementedError:
                 ran, message = False, "시각을 변경했습니다. 팀 스케줄러가 아직 연결되지 않았습니다."
             except Exception:
                 ran, message = False, "시각은 변경됐지만 대기 작업 확인에 실패했습니다."
             return {"now": clock.now().isoformat(), "scheduler_ran": ran, "message": message}
+
+    def deliver_wait_outbox(self):
+        """Deliver store-owned reminders to this web process after a fresh check."""
+        if self.store_mode != "team":
+            return
+        with self.lock:
+            for queued in store_tools.pending_notifications():
+                ready = store_tools.prepare_notification_delivery(queued["dedupe_key"])
+                if ready is None:
+                    continue
+                room = ready["room_id"]
+                members = ROOMS[room].member_ids
+                content = ready["content"]
+                deadline = content.get("deadline_at")
+                recommended = content.get("recommended_at")
+                fmt = lambda value: datetime.fromisoformat(value).strftime("%m/%d %H:%M")
+                if content["status"] == "free_cancellation_ended":
+                    text = f"답변이 아직 없습니다. 무료 취소 마감 {fmt(deadline)}이 지났습니다."
+                    fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
+                    if fee is not None and until:
+                        text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
+                    text += " 현재 조건을 확인해 주세요."
+                elif deadline and recommended:
+                    text = f"답변이 아직 없습니다. 처리 권장 {fmt(recommended)}, 실제 마감 {fmt(deadline)}입니다."
+                else:
+                    text = "답변이 아직 없습니다. 예약 조건을 확인해 주세요."
+                sent = self.notify(members[0], room, None, "wait_unanswered",
+                                   ready["reservation_id"], {**content, "text": text, "sender": "assistant"},
+                                   ready["dedupe_key"], tool="send_message")
+                if sent.ok and sent.delivered:
+                    store_tools.acknowledge_notification_delivery(ready["dedupe_key"])
 
     def validate_room(self, actor, room):
         room = room or PRIVATE
