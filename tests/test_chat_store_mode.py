@@ -86,15 +86,16 @@ def test_team_write_failure_is_logged_and_never_appears_as_local_success(store, 
     assert demo.state(seed.USER)["logs"][-1]["ok"] is False
 
 
-def test_team_unwired_raises_and_startup_never_resets_database(monkeypatch):
+def test_team_store_connects_and_startup_never_resets_database(monkeypatch, tmp_path):
     monkeypatch.setenv("BE_STORE_MODE", "team")
+    db.init_db(str(tmp_path / "team.sqlite"))
+    db.reset_to_seed()
     calls = []
     monkeypatch.setattr(db, "reset_to_seed", lambda: calls.append("db"))
     demo = DemoState()
     demo.reset()
     assert not calls
-    with pytest.raises(RuntimeError, match="list_reservations"):
-        demo.overview(seed.USER)
+    assert {r["id"] for r in demo.overview(seed.USER)} == {"R01", "R02", "R03", "R04", "R05"}
     demo.reset_test(seed.USER)
     assert calls == ["db"]
     clock.reset()

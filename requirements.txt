@@ -1,5 +1,5 @@
 pydantic>=2.6
-mcp>=1.2        # Python 3.10+ 필요 (서버 실행 시)
+mcp>=1.2,<2     # 현재 FastMCP v1 진입점 사용
 fastapi>=0.110  # web 시연 화면
 uvicorn>=0.29
 tzdata          # Windows 에서 Asia/Seoul 용

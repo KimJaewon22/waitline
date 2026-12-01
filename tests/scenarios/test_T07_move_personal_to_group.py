@@ -1,17 +1,23 @@
-"""T07 / F13·F14·F08 — 개인 예약 이동
-
-[준비 및 사용자 입력]
-사용자이 R01을 선택해 제주 여행방으로 옮긴다.
-
-[기대 결과·통과 기준]
-예약 식별자·원본·조건을 유지한다. 개인 분류에서 빠지고 제주방 목록에 나타난다. 개인 전체 현황에는 계속 보이며 이동 이력이 기록된다. 관련 후속 작업도
-현재 관리 위치를 사용한다.
-
-(출처: docs/scenario.md. 구현 전이므로 skip.)
-"""
-import pytest
+from tests.scenarios.store_cases import case_T07 as test_T07_move_personal_to_group
 
 
-@pytest.mark.skip(reason="미구현: T07 개인 예약 이동")
-def test_T07_move_personal_to_group():
-    raise NotImplementedError
+def test_T07_move_reconciles_pending_task(store_env):
+    from datetime import timedelta
+    from contracts import clock, seed
+    from contracts.tool_specs import (CreateWaitTaskIn, ListWaitTasksIn, MoveLocationIn)
+    from mcp_server.store import scheduler, tools
+
+    task = tools.create_wait_task(CreateWaitTaskIn(actor_id=seed.USER, room_id="G01",
+        reservation_id="R03", target_user_id=seed.MINSU,
+        check_at=seed.BASE_TIME + timedelta(hours=1))).tasks[0]
+    assert tools.move_reservation(MoveLocationIn(actor_id=seed.USER, room_id="G01",
+        reservation_id="R03", to_room_id="G02")).ok
+    clock.set_now(seed.BASE_TIME + timedelta(hours=1))
+    scheduler.tick()
+    # The target is not in the family room; the old 제주방 task cannot notify it.
+    from mcp_server.store import db
+    from contracts.models import WaitTask
+    with db.connect() as conn:
+        row = conn.execute("SELECT payload FROM wait_tasks WHERE id=?", (task.id,)).fetchone()
+        assert WaitTask.model_validate_json(row[0]).end_reason == "target_not_in_new_room"
+        assert conn.execute("SELECT count(*) FROM notifications").fetchone()[0] == 0

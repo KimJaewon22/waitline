@@ -1,16 +1,20 @@
-"""T06 / F09·F12 — 자동 수신 예약 배치
-
-[준비 및 사용자 입력]
-T05 상태에서 제주 여행방을 선택한다. 같은 이벤트를 다시 주입한다.
-
-[기대 결과·통과 기준]
-R06이 제주 여행방에 한 번만 등록된다. 가족방에는 나타나지 않는다. 미등록된 조건은 확인 필요로 남는다.
-
-(출처: docs/scenario.md. 구현 전이므로 skip.)
-"""
-import pytest
+from tests.scenarios.store_cases import case_T06 as test_T06_auto_receive_placement
 
 
-@pytest.mark.skip(reason="미구현: T06 자동 수신 예약 배치")
-def test_T06_auto_receive_placement():
-    raise NotImplementedError
+def test_T06_team_web_uses_real_store(store_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from contracts import seed
+    from mcp_server.chat.service import demo
+    from web.app import create_app
+
+    monkeypatch.setattr(demo, "store_mode", "team")
+    monkeypatch.setenv("DB_PATH", str(store_env))
+    with TestClient(create_app(), base_url="http://127.0.0.1:8000") as client:
+        assert len(client.get("/api/state").json()["reservations"]) == 5
+        received = client.post("/api/test/inject-event").json()
+        assert received["pending"][0]["id"] == "R06"
+        assert client.post("/api/place", json={"reservation_id": "R06", "room_id": "G01"}).status_code == 200
+        assert client.post("/api/test/inject-event").status_code == 200
+        client.post("/api/test/switch-user", json={"actor_id": seed.JISU})
+        shared = client.post("/api/room", json={"room_id": "G01"}).json()
+        assert [r["id"] for r in shared["reservations"]].count("R06") == 1
