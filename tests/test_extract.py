@@ -308,3 +308,33 @@ def test_real_event_is_never_filled_from_mock_provider():
     payload = {**seed.EVENTS[0], "simulated": False}
     out = parse_event(ParseEventIn(actor_id="u_user", event_id="IMPORT-001", payload=payload))
     assert out.ok is False and "use_date" in out.missing_fields
+
+
+# ---------- 코드리뷰 후속 수정 ----------
+BASE_DOC = "예약명: 테스트 숙소\n이용일: 2026-12-20\n결제 금액: 100,000원\n\n[취소 조건]\n{lines}\n"
+
+
+def test_free_and_amount_on_same_line_is_not_treated_as_free(tmp_path, monkeypatch):
+    from mcp_server.extract.parser import parse_text
+    p = parse_text(BASE_DOC.format(lines="- 2026-12-11 18:00 전까지 취소: 무료 취소 불가, 수수료 30,000원"))
+    assert p.values["cancel"] == [] and p.values["policy_complete"] is False
+    assert "policy.cancel" in p.missing
+
+
+def test_free_with_no_amount_still_zero_fee():
+    from mcp_server.extract.parser import parse_text
+    p = parse_text(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료"))
+    assert [t["fee_krw"] for t in p.values["cancel"]] == [0]
+
+
+def test_hours_before_is_not_read_as_clock_time():
+    from mcp_server.extract.parser import find_time
+    assert find_time("2026-12-10 전까지 취소: 무료 (3시간 전 접수)") is None
+    assert find_time("2026-12-10 3시 전까지") is not None
+
+
+def test_cp949_text_is_readable(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
+    f = tmp_path / "ansi.txt"
+    f.write_bytes(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료").encode("cp949"))
+    assert "테스트 숙소" in reader.load_document(str(f)).text
