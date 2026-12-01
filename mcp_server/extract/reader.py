@@ -138,8 +138,11 @@ def load_document(file_path: str) -> Document:
     if ext in TEXT_EXT:
         try:
             text = data.decode("utf-8-sig")
-        except UnicodeDecodeError as e:
-            raise ReadError("invalid_input", f"UTF-8 텍스트가 아닙니다: {path.name}") from e
+        except UnicodeDecodeError:
+            try:
+                text = data.decode("cp949")  # 한글 윈도우 메모장 'ANSI' 저장 파일
+            except UnicodeDecodeError as e:
+                raise ReadError("invalid_input", f"UTF-8 또는 CP949 텍스트가 아닙니다: {path.name}") from e
         return Document(text, SourceKind.MANUAL, digest)
     if ext in PDF_EXT:
         text, empty = _read_pdf(path)

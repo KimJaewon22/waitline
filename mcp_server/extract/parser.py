@@ -31,7 +31,7 @@ RELATIVE_WORDS = ("오늘", "내일", "모레", "글피", "익일", "당일", "�
 # ---------- 날짜·시각 ----------
 _FULL_DATE = re.compile(r"(?P<y>20\d{2})\s*[.\-/년]\s*(?P<m>\d{1,2})\s*[.\-/월]\s*(?P<d>\d{1,2})\s*일?")
 _SHORT_DATE = re.compile(r"(?<![\d.\-/])(?P<m>\d{1,2})\s*(?:[./]|월\s*)(?P<d>\d{1,2})\s*일?(?![\d.\-/])")
-_TIME = re.compile(r"(?P<ampm>오전|오후)?\s*(?P<h>\d{1,2})\s*(?::\s*(?P<mi>\d{2})|시(?:\s*(?P<mi2>\d{1,2})\s*분)?)")
+_TIME = re.compile(r"(?P<ampm>오전|오후)?\s*(?P<h>\d{1,2})\s*(?::\s*(?P<mi>\d{2})|시(?!간)(?:\s*(?P<mi2>\d{1,2})\s*분)?)")
 _AMOUNT = re.compile(r"(?P<n>\d{1,3}(?:,\d{3})+|\d+)\s*원")
 _PERSONS = re.compile(r"(?P<n>\d+)\s*(?:명|인)(?!당)")
 
@@ -262,10 +262,13 @@ def _parse_cancel(doc: _Doc, p: Parsed) -> Tuple[List[dict], bool]:
         done.add(key)
         seen_cancel = True
         deadline = _deadline_on(doc, ln, p, "policy.cancel")
-        if "무료" in ln:
+        amounts = find_amounts(ln)
+        if "무료" in ln and not any(amounts):
             fee = 0
+        elif "무료" in ln:
+            fee = None  # '무료 취소 불가, 수수료 30,000원' 처럼 무료와 금액이 함께 있으면 어느 쪽도 고르지 않는다
+            p.miss("policy.cancel", f"'무료'와 수수료 금액이 함께 적혀 있어 확인 필요: {ln}")
         else:
-            amounts = find_amounts(ln)
             fee = amounts[0] if len(amounts) == 1 else None
             if fee is None:
                 p.miss("policy.cancel", f"수수료 금액을 하나로 정할 수 없음: {ln}")
