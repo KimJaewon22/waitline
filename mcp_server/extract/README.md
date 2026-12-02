@@ -67,3 +67,14 @@
 - 업로드 파일을 시스템 임시 폴더에 두면 extract 허용 폴더 밖이라 거부된다 → 임시 폴더를 ROOT/uploads 아래에 만들도록 제안.
 - 이미지 판독기 연결(12/4) 전에는 PNG 가 tool_failure 이므로, 시험 모드에서는 동봉 자료 대조로 넘어가도록 제안.
 - 제안 diff 는 PR 설명에 첨부. 적용하면 전체 테스트 통과(검증함).
+
+## 이미지 확인서 판독 (12/2 추가, vision.py)
+- `.env` 에 EXTRACT_VISION_PROVIDER(openai·anthropic·gemini), EXTRACT_VISION_MODEL, LLM_API_KEY 셋이 다 있을 때만 켜진다. 하나라도 없으면 이미지는 지금처럼 "텍스트·PDF로 올려 주세요"로 거부한다.
+- 판독기는 보이는 글자만 옮겨 적고(temperature 0), 값 해석은 기존 규칙(parser.py)이 한다. 같은 이미지는 SHA256 캐시로 같은 글자를 다시 쓴다 → 재실행해도 같은 결과.
+- 외부 호출 실패나 빈 결과는 실패로 알리고 캐시하지 않는다. 테스트는 외부 API 를 부르지 않는다(tests/test_extract_vision.py 는 HTTP 응답을 흉내 냄).
+
+## 시나리오 테스트 T01~T04·T17 (tests/scenarios/extract_cases.py)
+- 추출 → 팀 저장 도구(save/check_duplicate/correct) → 계산(calc_last_wait)까지 실제 도구로 잇는다.
+- 이미지는 tests/extract_samples/png_*.txt (testdata PNG 를 사람이 옮겨 적은 글자)를 돌려주는 고정 판독기로 검증한다.
+- T17 변경 확인서: testdata/R01/updated-confirmation.txt (인원 추가 마감 15:00 → 17:00).
+- 참고: 현재 check_duplicate 는 '유효한 변경(UPDATE)'을 따로 판정하지 않고 CONFLICT 로 돌려준다. T17 은 같은 예약으로 찾은 뒤 correct_reservation 으로 갱신하는 흐름으로 검증했다. UPDATE 자동 판정이 필요하면 store 쪽과 협의.
