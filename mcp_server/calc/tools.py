@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import List
 
 from contracts import clock
-from contracts.execution_log import ExecutionRecord
+from contracts.execution_log import BasisStep, ExecutionRecord
 from contracts.tool_specs import (
     CompareOptionsIn,
     CompareOptionsOut,
@@ -55,12 +55,41 @@ def _fail(out_cls, tool: str, args, code: ErrorCode):
         error=msg, actor_id=args.actor_id))
 
 
+def _buffer_for(ds, trip_id):
+    """여행별 여유 시간 > 전역 기본값. buffer_for 가 없는 단순 데이터 소스도 허용."""
+    fn = getattr(ds, "buffer_for", None)
+    return fn(trip_id) if fn else ds.buffer_minutes
+
+
+def _fmt(dt) -> str:
+    return dt.strftime("%m/%d %H:%M") if dt else "미정"
+
+
+def _won(v) -> str:
+    return "미상" if v is None else f"{v:,}원"
+
+
+def _decision_basis(d, now) -> BasisStep:
+    """결정 항목 하나의 근거: 입력(마감·여유·현재 시각) -> 규칙 -> 결과(권장 처리 시각·판정)."""
+    inputs = [f"현재 시각 {_fmt(now)}", f"실제 마감 {_fmt(d.deadline_at)}", f"처리 여유 {d.buffer_minutes}분"]
+    if d.applied_tier is not None:
+        inputs.append(f"적용 구간 수수료 {_won(d.applied_tier.fee_krw)}")
+    if d.depends_on:
+        inputs.append("답변 대기: " + ", ".join(d.depends_on))
+    if d.missing_info:
+        inputs.append("확인 필요: " + ", ".join(d.missing_info))
+    return BasisStep(
+        title=d.label, inputs=inputs,
+        rule="권장 처리 시각 = 실제 마감 - 처리 여유. " + " ".join(d.reasoning),
+        result=f"권장 {_fmt(d.last_wait_at)} / 마감 {_fmt(d.deadline_at)} / 판정 {d.status.value}")
+
+
 def report_for(reservation, ds=None, now=None) -> DeadlineReport:
     ds = ds or get_data_source()
     return calc_deadlines(
         reservation, ds.trip_attendances(reservation.trip_id) if reservation.trip_id else [],
         ds.trip_conditions(reservation.trip_id) if reservation.trip_id else [],
-        now=now, buffer_minutes=ds.buffer_minutes)
+        now=now, buffer_minutes=_buffer_for(ds, reservation.trip_id))
 
 
 def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
@@ -79,7 +108,8 @@ def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
         reasoning.append(f"[{d.label}/{d.status.value}] " + " ".join(d.reasoning))
     after = {"decisions": [d.model_dump(mode="json") for d in report.decisions]}
     rec = ExecutionRecord(tool="calc_last_wait", input_summary=f"reservation_id={r.id}",
-                          ok=True, after=after, sources=[r.source], actor_id=args.actor_id)
+                          ok=True, after=after, sources=[r.source], actor_id=args.actor_id,
+                          basis=[_decision_basis(d, report.now) for d in report.decisions])
     missing = [m for d in report.decisions for m in d.missing_info]
     return LastWaitOut(
         ok=True, decisions=[DecisionDeadline(
@@ -112,7 +142,12 @@ def calc_cost(args: CostIn) -> CostOut:
     return CostOut(ok=True, fee_krw=fee, refund_krw=refund, per_person_krw=per,
                    record=ExecutionRecord(tool="calc_cost", input_summary=summary, ok=True,
                                           after={"fee_krw": fee, "unknown": unknown}, sources=[r.source],
-                                          actor_id=args.actor_id))
+                                          actor_id=args.actor_id, basis=[BasisStep(
+                                              title=f"{label} 비용", inputs=[
+                                                  f"기준 시각 {_fmt(at)}", f"결제 금액 {_won(r.amount_krw)}",
+                                                  f"예약 인원 {r.party_size if r.party_size else '미상'}"],
+                                              rule=f"기준 시각에 적용되는 {label} 규정 구간의 수수료. 환불 = 결제 금액 - 수수료",
+                                              result=f"수수료 {_won(fee)} / 환불 {_won(refund)} / 1인 {_won(per)}")]))
 
 
 def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
@@ -137,7 +172,13 @@ def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
                           error=("확인 필요: " + "; ".join(missing)) if missing else None,
                           after={"results": [x.model_dump(mode="json") for x in results],
                                  "read_only": True},
-                          sources=[r.source], actor_id=args.actor_id)
+                          sources=[r.source], actor_id=args.actor_id,
+                          basis=[BasisStep(
+                              title=f"선택지 비교: {x.option.kind.value}",
+                              inputs=[f"기준 시각 {_fmt(now)}", f"결제 금액 {_won(r.amount_krw)}"],
+                              rule=x.note or "선택지별 수수료 규정 적용 (읽기 전용 비교)",
+                              result=f"수수료 {_won(x.fee_krw)} / 합계 {_won(x.total_krw)} / 1인 {_won(x.per_person_krw)}")
+                              for x in results])
     if missing:
         return CompareOptionsOut(ok=False, error=rec.error, error_code=ErrorCode.MISSING_INFO,
                                  results=results, record=rec)
@@ -184,7 +225,7 @@ def calc_impact(args: ReservationIdIn) -> ImpactOut:
     visible = [x for x in trip if _in_scope(ds, x, args.actor_id, args.room_id)]
     atts = ds.trip_attendances(r.trip_id) if r.trip_id else []
     conds = ds.trip_conditions(r.trip_id) if r.trip_id else []
-    imp = impact_related(r, visible, atts, conds, buffer_minutes=ds.buffer_minutes)
+    imp = impact_related(r, visible, atts, conds, buffer_minutes=_buffer_for(ds, r.trip_id))
     by_id = {x.id: x for x in visible + [r]}
     lines = []
     for it in imp.items:

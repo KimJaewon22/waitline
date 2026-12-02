@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 
 from contracts import clock, dedupe, seed
 from contracts.execution_log import ExecutionRecord
+from contracts.execution_log import BasisStep
 from contracts.models import (ActionKind, Attendance, AttendanceStatus, LocationKind,
                               ManagedLocation, Notification, Reservation, Room,
                               WaitTask, WaitTaskStatus)
@@ -401,23 +402,39 @@ def set_condition(args: SetConditionIn) -> ConditionOut:
 
 
 def set_buffer_minutes(args: SetBufferIn) -> BufferOut:
-    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30."""
+    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30.
+
+    trip_id 가 있으면 그 여행에만 적용(여행별 값), 없으면 전역 기본값(하위호환). 여행별 값이 없는 여행은 전역 기본값을 따른다.
+    """
+    trip = args.trip_id
     with db.connect() as conn:
         allowed = (_member(conn, args.actor_id, args.room_id) if args.room_id is not None
                    else conn.execute("SELECT 1 FROM users WHERE id=?", (args.actor_id,)).fetchone() is not None)
+        # 여행별 설정은 그 여행의 예약을 볼 수 있는 사람만 (없는 여행과 접근 불가 여행은 구분하지 않는다)
+        if allowed and trip is not None and not _trip_allowed(conn, args.actor_id, args.room_id, trip):
+            allowed = False
         if not allowed:
             return _error(BufferOut, "set_buffer_minutes", args.actor_id)
-        row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
+        key = f"buffer_minutes:{trip}" if trip else "buffer_minutes"
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if row is None and trip:  # 여행별 값이 없었다면 전역 기본값이 적용 중이었다
+            row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
         old = int(row[0]) if row else seed.BUFFER_MINUTES
-        conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(args.buffer_minutes),))
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(args.buffer_minutes)))
     from mcp_server.calc.data import InMemoryData, get_data_source
     source = get_data_source()
     if isinstance(source, InMemoryData):  # local demo mode keeps the value on the in-memory source
-        source.buffer_minutes = args.buffer_minutes
-    return BufferOut(buffer_minutes=args.buffer_minutes, record=_record(
-        "set_buffer_minutes", args.actor_id, True, before={"buffer_minutes": old},
-        after={"buffer_minutes": args.buffer_minutes}))
+        source.set_buffer(args.buffer_minutes, trip)
+    scope = f"여행 {trip}" if trip else "전역 기본값"
+    return BufferOut(buffer_minutes=args.buffer_minutes, trip_id=trip, record=_record(
+        "set_buffer_minutes", args.actor_id, True,
+        before={"buffer_minutes": old, **({"trip_id": trip} if trip else {})},
+        after={"buffer_minutes": args.buffer_minutes, **({"trip_id": trip} if trip else {})}
+    ).model_copy(update={"input_summary": f"set_buffer_minutes {scope} {args.buffer_minutes}분", "basis": [BasisStep(
+        title="처리 여유 시간 변경", inputs=[f"적용 범위: {scope}", f"이전 {old}분"],
+        rule="여행별 값이 있으면 그 값, 없으면 전역 기본값. 실제 마감은 바뀌지 않는다",
+        result=f"{args.buffer_minutes}분")]}))
 
 
 def get_conditions(args: TripIdIn) -> ConditionOut:
@@ -489,17 +506,20 @@ def list_wait_tasks(args: ListWaitTasksIn) -> WaitTaskOut:
         return WaitTaskOut(tasks=tasks, record=_record("list_wait_tasks", args.actor_id, True))
 
 
-def _buffer_minutes():
-    """The user-adjustable buffer lives on the calculation data source (T15)."""
+def _buffer_minutes(trip_id=None):
+    """The user-adjustable buffer lives on the calculation data source (T15). Per-trip value, else global default."""
     from mcp_server.calc.data import get_data_source
-    return getattr(get_data_source(), "buffer_minutes", seed.BUFFER_MINUTES)
+    source = get_data_source()
+    if hasattr(source, "buffer_for"):
+        return source.buffer_for(trip_id)
+    return getattr(source, "buffer_minutes", seed.BUFFER_MINUTES)
 
 
 def _deadline_content(reservation, now):
     """Reminder content from the calculation engine, so chat and calc agree."""
     from mcp_server.calc.deadlines import DecisionKind, calc_deadlines
 
-    buffer = _buffer_minutes()
+    buffer = _buffer_minutes(reservation.trip_id)
     cancel = calc_deadlines(reservation, [], [], now=now, buffer_minutes=buffer).get(DecisionKind.CANCEL)
     content = {"at": now.isoformat(), "buffer_minutes": buffer,
                "current_fee_krw": cancel.current_fee_krw if cancel else None,

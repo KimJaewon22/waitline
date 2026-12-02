@@ -358,12 +358,42 @@ function renderPending() {
   }
 }
 
+const openBasis = new Set();  // 다시 그려도 사용자가 펼친 근거 카드는 유지
+
+// 계산 근거: 입력 -> 규칙 -> 결과를 단계별 카드(타임라인)로. 색이 아니라 글머리 제목으로 구분한다.
+function basisBlock(entry, key) {
+  const steps = entry.basis || [];
+  const details = el("details", undefined, "basis");
+  details.open = openBasis.has(key);
+  details.addEventListener("toggle", () => details.open ? openBasis.add(key) : openBasis.delete(key));
+  details.append(el("summary", "계산 근거 " + steps.length + "단계"));
+  const timeline = el("ol", undefined, "basis-steps");
+  steps.forEach((step, index) => {
+    const item = el("li", undefined, "basis-step");
+    item.append(el("strong", (index + 1) + ". " + step.title, "basis-title"));
+    const flow = el("dl", undefined, "basis-flow");
+    flow.append(el("dt", "입력"));
+    const inputs = el("dd");
+    if (step.inputs?.length) {
+      const list = el("ul");
+      step.inputs.forEach(text => list.append(el("li", text)));
+      inputs.append(list);
+    } else inputs.textContent = "없음";
+    flow.append(inputs, el("dt", "규칙"), el("dd", step.rule || "없음"), el("dt", "결과"), el("dd", step.result || "없음", "basis-result"));
+    item.append(flow);
+    timeline.append(item);
+  });
+  details.append(timeline);
+  return details;
+}
+
 function renderLogs() {
   const list = byId("logs");
   list.replaceChildren();
   byId("log-count").textContent = state.logs.length + "건";
   if (!state.logs.length) list.append(el("li", "표시할 실행 내역이 없습니다.", "subtle"));
-  for (const entry of [...state.logs].reverse()) {
+  const total = state.logs.length;
+  [...state.logs].reverse().forEach((entry, position) => {
     const item = el("li", (entry.ok ? "성공" : "실패") + " · " + entry.tool);
     item.append(el("small", formatTime(entry.at) + (entry.input_summary ? " · " + entry.input_summary : "")));
     if (entry.error) item.append(el("small", entry.error));
@@ -374,8 +404,9 @@ function renderLogs() {
       if (entry.sources?.length) fields["정보 출처"] = entry.sources;
       item.append(detailBlock("상태와 출처", fields));
     }
+    if (entry.basis?.length) item.append(basisBlock(entry, entry.at + "|" + entry.tool + "|" + (total - position)));
     list.append(item);
-  }
+  });
 }
 
 function render(next) {

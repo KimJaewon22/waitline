@@ -185,10 +185,12 @@ class ConditionOut(ToolResult):
 class SetBufferIn(Actor):
     """처리 여유 시간(기본 30분) 변경. 실제 마감은 그대로이고 권장 처리 시각만 달라진다 (T15)."""
     buffer_minutes: int = Field(ge=0, le=1440)
+    trip_id: Optional[str] = None  # 지정하면 그 여행에만 적용, 없으면 전역 기본값 (하위호환)
 
 
 class BufferOut(ToolResult):
     buffer_minutes: int = 30
+    trip_id: Optional[str] = None  # 적용 범위: None 이면 전역 기본값
 
 
 # ---------- 결정 계산 (calc) ----------
@@ -409,7 +411,7 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("record_attendance", Area.ATTENDANCE, "참석 응답·답변 예정 시각 기록", RecordAttendanceIn, AttendanceOut, "store", "T11 T12 T20"),
     _t("get_attendance", Area.ATTENDANCE, "여행별 참석 현황 조회", TripIdIn, AttendanceOut, "store", "T11 T12 T13 T20"),
     _t("set_condition", Area.ATTENDANCE, "여행 진행 조건 설정", SetConditionIn, ConditionOut, "store", "T13"),
-    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15"),
+    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, trip_id로 여행별 설정, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15"),
     _t("get_conditions", Area.ATTENDANCE, "여행별 진행 조건 조회", TripIdIn, ConditionOut, "store", "T12 T13"),
     # 결정 계산
     _t("calc_last_wait", Area.CALC, "결정 항목별 실제 마감·권장 처리 시각 계산", LastWaitIn, LastWaitOut, "calc", "T12 T13 T15 T16 T17"),

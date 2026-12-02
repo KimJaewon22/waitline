@@ -23,9 +23,20 @@ class InMemoryData:
         self.attendances: List[Attendance] = copy.deepcopy(seed.ATTENDANCES)
         self.conditions: List[Condition] = copy.deepcopy(seed.CONDITIONS)
         self.rooms: List[Room] = copy.deepcopy(seed.ROOMS)
-        self.buffer_minutes: int = DEFAULT_BUFFER_MINUTES
+        self.buffer_minutes: int = DEFAULT_BUFFER_MINUTES  # 전역 기본값
+        self.trip_buffers: dict = {}  # 여행별 값 (없으면 전역 기본값)
         # 이동 시간 조회. 기본은 chat 의 lookup_travel_time (미구현이면 호출 시 예외 → 정보 부족 처리)
         self.travel_lookup: Optional[Callable[[TravelTimeIn], TravelTimeOut]] = None
+
+    # --- 처리 여유 시간: 여행별 값 > 전역 기본값 ---
+    def buffer_for(self, trip_id: Optional[str]) -> int:
+        return self.trip_buffers.get(trip_id, self.buffer_minutes) if trip_id else self.buffer_minutes
+
+    def set_buffer(self, minutes: int, trip_id: Optional[str] = None) -> None:
+        if trip_id:
+            self.trip_buffers[trip_id] = int(minutes)
+        else:
+            self.buffer_minutes = int(minutes)
 
     # --- 조회 ---
     def get_reservation(self, reservation_id: str) -> Optional[Reservation]:

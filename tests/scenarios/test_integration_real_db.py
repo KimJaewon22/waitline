@@ -280,6 +280,29 @@ def test_T15_buffer_15_minutes_through_tool(team):
     assert decisions("R02", room="G01")["cancel"].last_wait_at == kst(12, 10, 17, 30)
 
 
+def test_T15_buffer_per_trip_through_tool(team):
+    """여행별 값은 그 여행에만, 값이 없는 여행은 전역 기본값. 기존(trip_id 없음) 호출은 전역 기본값을 바꾼다."""
+    out = call("set_buffer_minutes", SetBufferIn(actor_id=seed.USER, room_id="G01", trip_id=seed.TRIP_JEJU, buffer_minutes=15))
+    assert out.ok and out.trip_id == seed.TRIP_JEJU and out.record.before == {"buffer_minutes": 30, "trip_id": seed.TRIP_JEJU}
+    assert out.record.basis and out.record.basis[0].result == "15분"
+    assert raw(team, "SELECT key, value FROM settings") == [("buffer_minutes:TRIP_JEJU", "15")]
+    cancel = decisions("R02", room="G01")["cancel"]
+    assert cancel.last_wait_at == kst(12, 10, 17, 45) and cancel.deadline_at == kst(12, 10, 18)
+    # 전역 기본값을 바꿔도 여행별 값이 우선, 값 없는 여행은 전역값을 따른다
+    assert call("set_buffer_minutes", SetBufferIn(actor_id=seed.USER, buffer_minutes=10)).ok
+    assert get_data_source().buffer_for(seed.TRIP_JEJU) == 15 and get_data_source().buffer_for(seed.TRIP_BUSAN) == 10
+    assert decisions("R02", room="G01")["cancel"].last_wait_at == kst(12, 10, 17, 45)
+    clock.set_now(kst(12, 10, 17, 45))
+    assert decisions("R02", room="G01")["cancel"].status == "recommended_reached"
+    # 권한 없는 사용자(그 여행의 예약을 볼 수 없음)·없는 여행은 거절하고 값 유지
+    assert not call("set_buffer_minutes", SetBufferIn(actor_id=seed.COLLEAGUE, room_id="G01", trip_id=seed.TRIP_JEJU, buffer_minutes=5)).ok
+    assert not call("set_buffer_minutes", SetBufferIn(actor_id=seed.USER, trip_id="TRIP_NONE", buffer_minutes=5)).ok
+    assert get_data_source().buffer_for(seed.TRIP_JEJU) == 15
+    db.reset_to_seed()  # 테스트 초기화: 여행별 값도 제거
+    clock.set_now(seed.BASE_TIME)
+    assert decisions("R02", room="G01")["cancel"].last_wait_at == kst(12, 10, 17, 30)
+
+
 def test_T16_uncertain_conditions_on_real_db(team):
     # 인원 추가 조건을 '잔여 수량이 있을 때 가능'으로 정정 (저장 도구 사용)
     policy = get_data_source().get_reservation("R01").policy.model_dump(mode="json")

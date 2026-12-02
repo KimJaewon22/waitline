@@ -115,9 +115,22 @@ class StoreDataSource:
 
     @buffer_minutes.setter
     def buffer_minutes(self, minutes):
+        self.set_buffer(minutes)
+
+    def buffer_for(self, trip_id):
+        """여행별 값이 있으면 그 값, 없으면 전역 기본값."""
+        if trip_id:
+            with connect() as conn:
+                row = conn.execute("SELECT value FROM settings WHERE key=?", (f"buffer_minutes:{trip_id}",)).fetchone()
+            if row:
+                return int(row[0])
+        return self.buffer_minutes
+
+    def set_buffer(self, minutes, trip_id=None):
+        key = f"buffer_minutes:{trip_id}" if trip_id else "buffer_minutes"
         with connect() as conn:
-            conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
-                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(int(minutes)),))
+            conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(int(minutes))))
 
     def get_reservation(self, reservation_id):
         with connect() as conn:
