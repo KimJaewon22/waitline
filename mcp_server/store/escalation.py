@@ -68,7 +68,7 @@ def run_escalations() -> list[str]:
             if not _first_stage_delivered(conn, task):
                 continue
             content = _deadline_content(reservation, now)
-            if content["status"] == "condition_unknown":
+            if content["status"] == "condition_unknown" or not reservation.policy.registered:
                 continue
             content["target_user_id"] = task.target_user_id
             recommended = clock.to_kst(datetime.fromisoformat(content["recommended_at"]))

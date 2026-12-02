@@ -564,8 +564,14 @@ def prepare_notification_delivery(key: str):
         content["target_user_id"] = task.target_user_id
         queued = json.loads(row["payload"])
         stage = queued.get("stage", 1)
-        if stage == 2 and content["status"] != "awaiting_reply":
-            # 강조 재알림은 마감 전에만 의미가 있다. 늦은 전달은 보내지 않고 접는다.
+        # 독촉 단계는 발송 직전에 단계 조건을 다시 확인한다: 규정 확인됨, 기한 존재,
+        # 2차는 마감 전, 3차는 마감 도달. 대기열에 넣은 뒤 마감이 연장·삭제됐다면 보내지 않고 접는다.
+        stale = False
+        if stage > 1:
+            stale = (not reservation.policy.registered or not content.get("deadline_at")
+                     or (stage == 2 and content["status"] != "awaiting_reply")
+                     or (stage == 3 and content["status"] != "free_cancellation_ended"))
+        if stale:
             conn.execute("UPDATE notification_outbox SET state='cancelled' WHERE dedupe_key=?", (key,))
             return None
         if stage > 1:

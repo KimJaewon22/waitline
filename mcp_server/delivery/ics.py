@@ -75,6 +75,8 @@ def reservation_events(r: Reservation, stamp: str, buffer_minutes: int) -> list[
                          f"예약 {r.id}" + (f" / 예약번호 {r.external_ref}" if r.external_ref else ""),
                          start, [_alarm(f"내일 일정: {r.name}", "-P1D")]))
     # 무료(수수료 0) 단계의 마감만 '결정 기한'으로 내보낸다. 유료 단계 마감은 결정 기한이 아니다.
+    if not r.policy.registered:
+        return events  # 규정 미확인: 남은 구간을 확정 마감·알람으로 내보내지 않는다(추측 금지)
     for label, tiers in (("취소", r.policy.cancel), ("변경", r.policy.change)):
         for tier in tiers:
             if tier.fee_krw != 0:
