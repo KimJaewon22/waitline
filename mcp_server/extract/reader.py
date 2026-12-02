@@ -76,12 +76,12 @@ def _cache_dir() -> Path:
     return Path(os.environ.get("EXTRACT_CACHE_DIR", ROOT / ".cache" / "transcripts"))
 
 
-def _check_path(file_path: str) -> Path:
+def _check_path(file_path: str, extra: Optional[Iterable[str]] = None) -> Path:
     path = Path(file_path)
     if not path.is_absolute():
         path = ROOT / path
     path = path.resolve()
-    if not any(path == d or d in path.parents for d in allowed_dirs()):
+    if not any(path == d or d in path.parents for d in allowed_dirs(extra)):
         # 파일 존재 여부도 알려주지 않는다
         raise ReadError("permission_denied", "허용되지 않은 위치의 파일입니다.")
     if not path.is_file():
@@ -141,8 +141,8 @@ def _read_image(path: Path, data: bytes, digest: str) -> str:
     return text
 
 
-def load_document(file_path: str) -> Document:
-    path = _check_path(file_path)
+def load_document(file_path: str, extra_dirs: Optional[Iterable[str]] = None) -> Document:
+    path = _check_path(file_path, extra_dirs)
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     ext = path.suffix.lower()

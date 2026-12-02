@@ -14,7 +14,7 @@
 - 인원 추가는 **'보장'이 명시된 경우만** `guaranteed_until` 을 둔다.
 - `ok=False` 면 초안 없음(파일 문제·이용일 없음). `ok=True` 라도 `missing_fields` 가 있으면 저장 전에 사용자에게 묻는다.
 - `dedupe_key` = `contracts.dedupe.reservation_key(예약번호 또는 파일 해시)`. 중복·충돌·변경 판정은 `check_duplicate`(store).
-- 허용 폴더 밖의 파일은 읽지 않는다. 기본은 `uploads/` 뿐이며, 환경변수 `EXTRACT_ALLOWED_DIRS`(경로 구분자로 여러 개) 또는 `reader.allowed_dirs(extra=...)` 로 폴더를 **추가**할 수 있다(대체 아님). `testdata/`·`tests/` 는 기본 허용이 아니다.
+- 허용 폴더 밖의 파일은 읽지 않는다. 기본은 `uploads/` 뿐이며, 환경변수 `EXTRACT_ALLOWED_DIRS`(경로 구분자로 여러 개), `reader.allowed_dirs(extra=...)`, `reader.load_document(path, extra_dirs=...)` 로 폴더를 **추가**할 수 있다(대체 아님). 허용 범위 = 항상 `uploads/` + 환경변수 추가분 + 인자 추가분. 환경변수로 특정 폴더만 허용하던 배포도 이제 `uploads/` 가 함께 열린다. `testdata/`·`tests/` 는 기본 허용이 아니다.
 - '12/11 18:00 **이후** 취소: 30,000원' 처럼 기한 뒤 구간은 구간으로 저장하지 않고 `policy.cancel` 을 missing(불완전, `registered=False`)으로 남긴다. ('전까지' 구간으로 저장하면 뜻이 뒤집힌다.)
 - 이용 기간의 시각이 둘이면(`15:00 ~ 11:00`) 앞은 `use_time`, 뒤는 `use_end_time`(체크아웃). 셋 이상이면 정하지 않고 `use_time` 을 missing 으로 남긴다.
 

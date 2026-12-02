@@ -502,3 +502,13 @@ def test_end_time_reaches_draft_and_roundtrips():
     assert Reservation.model_validate(legacy).use_end_time is None  # 구버전 저장분과 호환
     with_end = d.model_copy(update={"use_end_time": time(11)})
     assert Reservation.model_validate_json(with_end.model_dump_json()).use_end_time == time(11)
+
+
+def test_extra_dirs_argument_is_applied_to_actual_read(monkeypatch, tmp_path):
+    monkeypatch.delenv("EXTRACT_ALLOWED_DIRS", raising=False)
+    f = tmp_path / "ok.txt"
+    f.write_text(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료"), encoding="utf-8")
+    with pytest.raises(reader.ReadError) as e:
+        reader.load_document(str(f))
+    assert e.value.code == "permission_denied"
+    assert "테스트 숙소" in reader.load_document(str(f), extra_dirs=[str(tmp_path)]).text
