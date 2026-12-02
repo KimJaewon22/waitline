@@ -20,6 +20,13 @@ from mcp_server.extract.tools import UNNAMED, extract_reservation, parse_event
 SAMPLES = Path(__file__).parent / "extract_samples"
 
 
+@pytest.fixture(autouse=True)
+def _allow_test_dirs(monkeypatch):
+    """운영 기본은 uploads/ 만 허용이므로, 이 파일이 읽는 샘플·동봉 자료 폴더만 추가로 연다 (tests/ 전체는 열지 않는다)."""
+    import os
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", os.pathsep.join([str(SAMPLES), str(Path(__file__).resolve().parents[1] / "testdata")]))
+
+
 def run(name: str, room_id=None, actor="u_user"):
     return extract_reservation(ExtractIn(actor_id=actor, room_id=room_id, file_path=str(SAMPLES / name)))
 
@@ -347,3 +354,170 @@ def test_cp949_text_is_readable(tmp_path, monkeypatch):
     f = tmp_path / "ansi.txt"
     f.write_bytes(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료").encode("cp949"))
     assert "테스트 숙소" in reader.load_document(str(f)).text
+
+
+# ---------- 이미지: 테스트 모드(동봉 자료 대조) / 운영 모드 ----------
+R01_IMG = Path(__file__).resolve().parents[1] / "testdata" / "R01"
+
+
+@pytest.fixture
+def no_backend(monkeypatch):
+    monkeypatch.setenv("EXTRACT_CACHE_DIR", str(Path(__file__).parent / ".nocache"))
+    reader.set_transcriber(None)
+    yield
+    reader.set_transcriber(None)
+
+
+def test_bundled_image_is_rejected_in_production_mode(no_backend, monkeypatch):
+    monkeypatch.delenv("EXTRACT_FIXTURE_MODE", raising=False)
+    out = run_path(R01_IMG / "confirmation.png")
+    assert out.ok is False and out.error_code == ErrorCode.TOOL_FAILURE and "전사 백엔드" in out.error
+
+
+@pytest.mark.parametrize("value", ["0", "", "no"])
+def test_fixture_mode_off_values_do_not_enable(no_backend, monkeypatch, value):
+    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", value)
+    assert run_path(R01_IMG / "confirmation.png").ok is False
+
+
+def test_fixture_mode_bundled_image_matches_text_result(no_backend, monkeypatch):
+    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
+    img = run_path(R01_IMG / "confirmation.png")
+    txt = run_path(R01_IMG / "confirmation.txt")
+    assert img.ok and img.reservation_draft.source.kind == SourceKind.IMAGE
+    a, b = img.reservation_draft, txt.reservation_draft
+    for k in _COMPARED:
+        assert getattr(a, k) == getattr(b, k), k
+    assert tiers(a) == tiers(b) and a.policy == b.policy and img.missing_fields == txt.missing_fields
+
+
+def test_fixture_mode_masked_and_conflicting_images(no_backend, monkeypatch):
+    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
+    masked = run_path(R01_IMG / "missing-free-cancellation-date.png")
+    assert masked.ok and "policy.cancel" in masked.missing_fields and masked.reservation_draft.policy.registered is False
+    changed = run_path(R01_IMG / "conflicting-amount.png")
+    assert changed.ok and changed.reservation_draft.amount_krw == 250000
+
+
+def test_fixture_mode_unknown_image_is_still_rejected(no_backend, monkeypatch, tmp_path):
+    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
+    img = tmp_path / "other.png"
+    img.write_bytes(b"\x89PNG not a bundled image")
+    out = run_path(img)
+    assert out.ok is False and out.error_code == ErrorCode.TOOL_FAILURE
+
+
+def test_real_transcriber_takes_precedence_over_fixture_mode(no_backend, monkeypatch):
+    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
+    monkeypatch.setenv("EXTRACT_CACHE_DIR", str(Path(__file__).parent / ".nocache2"))
+    reader.set_transcriber(lambda d, m: "상품명: 가짜\n이용일: 2026-12-20\n결제 금액: 1,000원", "fake2")
+    try:
+        out = run_path(R01_IMG / "confirmation.png")
+        assert out.ok and out.reservation_draft.name == "가짜"
+    finally:
+        import shutil
+        shutil.rmtree(Path(__file__).parent / ".nocache2", ignore_errors=True)
+
+
+# ---------- 허용 폴더 ----------
+def test_default_allowed_dirs_is_uploads_only(monkeypatch):
+    monkeypatch.delenv("EXTRACT_ALLOWED_DIRS", raising=False)
+    assert reader.allowed_dirs() == [(reader.ROOT / "uploads").resolve()]
+
+
+def test_extra_dirs_are_added_not_replacing_uploads(monkeypatch, tmp_path):
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
+    dirs = reader.allowed_dirs(extra=[str(SAMPLES)])
+    assert (reader.ROOT / "uploads").resolve() in dirs and tmp_path.resolve() in dirs and SAMPLES.resolve() in dirs
+
+
+def test_tests_and_testdata_dirs_denied_by_default(monkeypatch):
+    monkeypatch.delenv("EXTRACT_ALLOWED_DIRS", raising=False)
+    for f in (SAMPLES / "r01_stay.txt", R01_IMG / "confirmation.txt"):
+        out = run_path(f)
+        assert out.ok is False and out.error_code == ErrorCode.PERMISSION_DENIED
+
+
+# ---------- '이후' 취소 구간은 뒤집어 저장하지 않는다 ----------
+@pytest.mark.parametrize("line", [
+    "- 12/11 18:00 이후 취소: 30,000원",
+    "- 2026-12-11 18:00 이후 취소: 수수료 30,000원",
+    "- 2026-12-11 18:00 부터 취소: 수수료 30,000원",
+])
+def test_after_deadline_tier_is_not_inverted(line):
+    from mcp_server.extract.parser import parse_text
+    p = parse_text(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료\n" + line))
+    assert [t["fee_krw"] for t in p.values["cancel"]] == [0]  # '이후' 줄은 구간으로 만들지 않는다
+    assert p.values["policy_complete"] is False and "policy.cancel" in p.missing
+
+
+def test_after_deadline_only_policy_is_incomplete_via_tool(tmp_path, monkeypatch):
+    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
+    f = tmp_path / "after.txt"
+    f.write_text(BASE_DOC.format(lines="- 2026-12-11 18:00 이후 취소: 30,000원"), encoding="utf-8")
+    out = run_path(f)
+    d = out.reservation_draft
+    assert out.ok and d.policy.cancel == [] and d.policy.registered is False
+    assert "policy.cancel" in out.missing_fields and "이후" in d.source.evidence
+
+
+def test_before_deadline_wording_still_parsed():
+    from mcp_server.extract.parser import parse_text
+    p = parse_text(BASE_DOC.format(lines="- 이후 수수료: 2026-12-11 18:00 전까지 30,000원"))
+    assert [t["fee_krw"] for t in p.values["cancel"]] == [30000] and p.values["policy_complete"] is True
+
+
+# ---------- 이용 종료 시각 ----------
+def _period(v):
+    from mcp_server.extract.parser import parse_text
+    return parse_text(f"상품명: 숙소\n이용 기간: {v}\n").values
+
+
+def test_period_with_start_and_end_times():
+    v = _period("2026-12-20 15:00 ~ 2026-12-22 11:00")
+    assert (v["use_date"], v["use_end_date"], v["use_time"], v["use_end_time"]) == (date(2026, 12, 20), date(2026, 12, 22), time(15), time(11))
+
+
+def test_period_times_in_parentheses_and_single_date():
+    v = _period("2026-12-20 ~ 2026-12-22 (15:00 ~ 11:00)")
+    assert (v["use_time"], v["use_end_time"]) == (time(15), time(11))
+    v = _period("2026-12-20 15:00 ~ 11:00")
+    assert (v["use_time"], v["use_end_time"], v.get("use_end_date")) == (time(15), time(11), None)
+
+
+def test_period_single_time_and_no_time_stay_backward_compatible():
+    v = _period("2026-12-21 10:00")
+    assert v["use_time"] == time(10) and "use_end_time" not in v
+    v = _period("2026-12-20 ~ 2026-12-22")
+    assert "use_time" not in v and "use_end_time" not in v
+    v = _period("2026-12-20 ~ 2026-12-22 11:00")
+    assert "use_time" not in v and v["use_end_time"] == time(11)
+
+
+def test_period_three_times_is_ambiguous():
+    from mcp_server.extract.parser import parse_text
+    p = parse_text("상품명: 숙소\n이용 기간: 2026-12-20 15:00 ~ 2026-12-22 11:00 (조식 08:00)\n")
+    assert "use_time" not in p.values and "use_end_time" not in p.values and "use_time" in p.missing
+
+
+def test_end_time_reaches_draft_and_roundtrips():
+    from contracts.models import Reservation
+    out = run_path(SAMPLES / "r01_stay.txt")
+    d = out.reservation_draft
+    assert d.use_end_time is None  # 기존 샘플은 종료 시각이 없다
+    assert Reservation.model_validate_json(d.model_dump_json()) == d
+    legacy = d.model_dump(mode="json"); legacy.pop("use_end_time")
+    assert Reservation.model_validate(legacy).use_end_time is None  # 구버전 저장분과 호환
+    with_end = d.model_copy(update={"use_end_time": time(11)})
+    assert Reservation.model_validate_json(with_end.model_dump_json()).use_end_time == time(11)
+
+
+def test_extra_dirs_argument_is_applied_to_actual_read(monkeypatch, tmp_path):
+    monkeypatch.delenv("EXTRACT_ALLOWED_DIRS", raising=False)
+    f = tmp_path / "ok.txt"
+    f.write_text(BASE_DOC.format(lines="- 2026-12-10 18:00 전까지 취소: 무료"), encoding="utf-8")
+    with pytest.raises(reader.ReadError) as e:
+        reader.load_document(str(f))
+    assert e.value.code == "permission_denied"
+    assert "테스트 숙소" in reader.load_document(str(f), extra_dirs=[str(tmp_path)]).text

@@ -121,6 +121,7 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
             use_date=p.values["use_date"],
             use_end_date=p.values.get("use_end_date"),
             use_time=p.values.get("use_time"),
+            use_end_time=p.values.get("use_end_time"),
             party_size=p.values.get("party_size"),
             amount_krw=p.values.get("amount_krw"),
             min_participants=p.values.get("min_participants"),
@@ -141,7 +142,7 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
 
 
 # ---------- parse_event ----------
-_EVENT_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size", "amount_krw",
+_EVENT_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "use_end_time", "party_size", "amount_krw",
                  "min_participants", "arrival_deadline", "external_ref"}
 
 

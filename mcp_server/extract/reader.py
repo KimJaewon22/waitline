@@ -6,7 +6,11 @@
              결과는 파일 SHA256 + 백엔드 이름 + 프롬프트 버전으로 캐시해 재실행 시 같은 글자를 쓴다.
              실패·빈 결과는 캐시하지 않는다. 백엔드는 vision.py 가 환경 변수로 연결한다(set_transcriber).
 
-보안: 허용된 폴더(EXTRACT_ALLOWED_DIRS) 밖의 파일은 읽지 않는다.
+테스트 모드: EXTRACT_FIXTURE_MODE=1 로 명시적으로 켠 경우에만, 전사 백엔드가 없을 때 testdata/ 동봉 이미지와의
+바이트 대조 결과(fixture.py)를 쓴다. 운영 모드에서는 백엔드가 없으면 오류로 답한다.
+
+보안: 허용된 폴더 밖의 파일은 읽지 않는다. 기본 허용은 uploads/ 하나뿐이고,
+테스트 등에서 더 열려면 EXTRACT_ALLOWED_DIRS(os.pathsep 로 구분) 또는 allowed_dirs(extra=...) 로 '추가'한다.
 """
 from __future__ import annotations
 
@@ -14,9 +18,11 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from contracts.models import SourceKind
+
+from . import fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 TEXT_EXT = {".txt", ".md"}
@@ -59,9 +65,10 @@ def set_transcriber(fn: Optional[Transcriber], name: str = "custom") -> None:
     _transcriber, _transcriber_name = fn, name if fn else ""
 
 
-def allowed_dirs() -> List[Path]:
+def allowed_dirs(extra: Optional[Iterable[str]] = None) -> List[Path]:
+    """읽기를 허용하는 폴더. uploads/ 는 항상 포함하고, 환경변수 EXTRACT_ALLOWED_DIRS 와 extra 는 추가분이다."""
     env = os.environ.get("EXTRACT_ALLOWED_DIRS")
-    dirs = env.split(os.pathsep) if env else [str(ROOT / "uploads"), str(ROOT / "testdata"), str(ROOT / "tests")]
+    dirs = [str(ROOT / "uploads"), *(env.split(os.pathsep) if env else []), *(extra or [])]
     return [Path(d).resolve() for d in dirs if d]
 
 
@@ -69,12 +76,12 @@ def _cache_dir() -> Path:
     return Path(os.environ.get("EXTRACT_CACHE_DIR", ROOT / ".cache" / "transcripts"))
 
 
-def _check_path(file_path: str) -> Path:
+def _check_path(file_path: str, extra: Optional[Iterable[str]] = None) -> Path:
     path = Path(file_path)
     if not path.is_absolute():
         path = ROOT / path
     path = path.resolve()
-    if not any(path == d or d in path.parents for d in allowed_dirs()):
+    if not any(path == d or d in path.parents for d in allowed_dirs(extra)):
         # 파일 존재 여부도 알려주지 않는다
         raise ReadError("permission_denied", "허용되지 않은 위치의 파일입니다.")
     if not path.is_file():
@@ -113,6 +120,11 @@ def _read_pdf(path: Path) -> tuple[str, List[int]]:
 
 def _read_image(path: Path, data: bytes, digest: str) -> str:
     if _transcriber is None:
+        if fixture.enabled():  # 테스트 모드: 동봉 이미지만 대조 (캐시하지 않는다)
+            text = fixture.lookup(data)
+            if text is None:
+                raise ReadError("tool_failure", "테스트 모드에서는 testdata/ 동봉 이미지만 읽을 수 있습니다. 텍스트나 PDF 로 올려 주세요.")
+            return text
         raise ReadError("tool_failure", "이미지 전사 백엔드가 아직 연결되지 않았습니다. 텍스트나 PDF 로 올려 주세요.")
     cache = _cache_dir() / f"{digest}.{_transcriber_name}.{PROMPT_VERSION}.txt"
     if cache.is_file():
@@ -129,8 +141,8 @@ def _read_image(path: Path, data: bytes, digest: str) -> str:
     return text
 
 
-def load_document(file_path: str) -> Document:
-    path = _check_path(file_path)
+def load_document(file_path: str, extra_dirs: Optional[Iterable[str]] = None) -> Document:
+    path = _check_path(file_path, extra_dirs)
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     ext = path.suffix.lower()

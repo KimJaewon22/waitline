@@ -166,7 +166,7 @@ def persist_mock_event(actor_id: str, draft: Reservation) -> ReservationOut:
 
 
 def correct_reservation(args: CorrectReservationIn) -> ReservationOut:
-    allowed = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size",
+    allowed = {"name", "vendor", "use_date", "use_end_date", "use_time", "use_end_time", "party_size",
                "amount_krw", "min_participants", "arrival_deadline", "policy", "external_ref"}
     if not args.changes or set(args.changes) - allowed:
         return _error(ReservationOut, "correct_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
