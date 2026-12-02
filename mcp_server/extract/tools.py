@@ -99,7 +99,9 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
     cancel = [FeeTier(**t) for t in p.values["cancel"]]
     add = p.values.get("add_person")
     complete = p.values["policy_complete"] and not any(m.startswith("policy.cancel") for m in missing)
-    policy = Policy(registered=complete, cancel=cancel,
+    # 인원 추가 규정이 있는 것 같은데 읽지 못했으면(missing) '불가'가 아니라 '미확인'으로 둔다
+    add_unread = add is None and any(m.startswith("policy.add_person") for m in missing)
+    policy = Policy(registered=complete, cancel=cancel, add_person_registered=not add_unread,
                     add_person=AddPersonRule(**add) if add else None)
 
     external_ref = p.values.get("external_ref")

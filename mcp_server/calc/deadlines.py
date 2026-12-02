@@ -92,7 +92,11 @@ def _cancel_decision(r: Reservation, now: datetime, buffer: int) -> Decision:
             reasoning=[f"등록된 마지막 취소 구간({_fmt(last.deadline)})이 지났고 이후 수수료는 자료에 없다."])
     last_wait = tier.deadline - timedelta(minutes=buffer)
     reached = now >= last_wait
-    reasoning = [f"현재 적용 구간: {_fmt(tier.deadline)}까지 수수료 {tier.fee_krw:,}원."
+    fee = tier.fee_for(r.amount_krw)
+    missing = [] if fee is not None else ["예약 금액 (비율 수수료 계산)"]
+    fee_text = (f"{tier.fee_percent:g}%" + (f"({fee:,}원)" if fee is not None else "(금액 미상)")
+                if tier.fee_percent is not None else f"{fee:,}원")
+    reasoning = [f"현재 적용 구간: {_fmt(tier.deadline)}까지 수수료 {fee_text}."
                  f" 실제 마감 {_fmt(tier.deadline)}, 권장 처리 {_fmt(last_wait)} (여유 {buffer}분)."]
     if reached:
         reasoning.append("권장 처리 시각에 도달했다.")
@@ -100,14 +104,21 @@ def _cancel_decision(r: Reservation, now: datetime, buffer: int) -> Decision:
         kind=DecisionKind.CANCEL, label="취소", status=(
             DecisionStatus.RECOMMENDED_REACHED if reached else DecisionStatus.OPEN),
         deadline_at=tier.deadline, last_wait_at=last_wait, buffer_minutes=buffer,
-        recommended_reached=reached, applied_tier=tier, current_fee_krw=tier.fee_krw,
-        reasoning=reasoning)
+        recommended_reached=reached, applied_tier=tier, current_fee_krw=fee,
+        missing_info=missing, reasoning=reasoning)
 
 
 def _add_person_decision(r: Reservation, now: datetime, buffer: int,
                          pending: List[Attendance]) -> Optional[Decision]:
     rule = r.policy.add_person
     if rule is None:
+        if not r.policy.add_person_registered:
+            # 규정을 읽지 못함 → '인원 추가 불가'가 아니라 '규정 미확인'
+            return Decision(
+                kind=DecisionKind.ADD_PERSON, label="인원 추가", status=DecisionStatus.MISSING_INFO,
+                buffer_minutes=buffer, missing_info=["인원 추가 규정"],
+                reasoning=["인원 추가 규정을 확인하지 못했다. 불가능하다는 뜻이 아니므로"
+                           " 업체나 확인서에서 규정을 확인해야 한다."])
         return None
     if rule.requires_availability:
         # 잔여 수량이 있을 때만 가능 → 추가 보장도, 확정 마감도 만들지 않는다 (T16)
@@ -262,12 +273,13 @@ def resolve_relative_deadline(expr: str, reference_date: Optional[date]) -> Rela
 
 
 def fee_at(r: Reservation, at: datetime, operation: str = "cancel") -> Optional[int]:
-    """at 시점에 취소(또는 변경)하면 드는 수수료. 규정이 없거나 등록된 구간이 모두 지났으면 None(값을 만들지 않는다)."""
+    """at 시점에 취소(또는 변경)하면 드는 수수료. 규정이 없거나 등록된 구간이 모두 지났거나
+    비율 수수료인데 예약 금액을 모르면 None(값을 만들지 않는다)."""
     if not r.policy.registered:
         return None
     tiers = r.policy.change if operation == "change" else r.policy.cancel
     tier = active_tier(tiers, at)
-    return tier.fee_krw if tier else None
+    return tier.fee_for(r.amount_krw) if tier else None
 
 
 def cancel_fee_at(r: Reservation, at: datetime) -> Optional[int]:

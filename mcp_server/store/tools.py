@@ -457,7 +457,7 @@ def _deadline_content(reservation, now):
                "current_recommended_at": cancel.last_wait_at.isoformat() if cancel and cancel.last_wait_at else None,
                "cancel_status": cancel.status.value if cancel else None}
     tiers = sorted(reservation.policy.cancel, key=lambda t: t.deadline)
-    free = next((tier for tier in tiers if tier.fee_krw == 0), None)
+    free = next((tier for tier in tiers if tier.is_free), None)
     if free is None:
         return {"status": "condition_unknown", **content}
     remaining = now < free.deadline
