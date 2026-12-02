@@ -10,6 +10,9 @@ from contracts.tool_specs import (
     CompareOptionsOut,
     CostIn,
     CostOut,
+    DecisionTimeCandidate,
+    DecisionTimeIn,
+    DecisionTimeOut,
     ErrorCode,
     ImpactOut,
     DecisionDeadline,
@@ -23,6 +26,7 @@ from contracts.tool_specs import (
 
 from .data import get_data_source
 from .impact import impact_related
+from .timing import recommend_decision_time as _recommend
 from .travel import check_travel
 from .options import evaluate_option
 from .deadlines import DeadlineReport, DecisionKind, calc_deadlines, fee_at
@@ -140,6 +144,33 @@ def compare_options(args: CompareOptionsIn) -> CompareOptionsOut:
     return CompareOptionsOut(ok=True, results=results, record=rec)
 
 
+def recommend_decision_time(args: DecisionTimeIn) -> DecisionTimeOut:
+    """취소 수수료 구간·답변 지연 확률 기반 최적 결정 시점 추천(읽기 전용)  (관련: T12, T15)"""
+    r, code = _load(args.actor_id, args.reservation_id, args.room_id)
+    if r is None:
+        return _fail(DecisionTimeOut, "recommend_decision_time", args, code)
+    ds = get_data_source()
+    res = _recommend(
+        r, ds.trip_attendances(r.trip_id) if r.trip_id else [],
+        ds.trip_conditions(r.trip_id) if r.trip_id else [], buffer_minutes=ds.buffer_minutes,
+        late_prob=args.late_prob, decline_prob=args.decline_prob,
+        late_delay_minutes=args.late_delay_minutes,
+        unnecessary_cancel_loss_krw=args.unnecessary_cancel_loss_krw)
+    ok = res.best is not None
+    msg = None if ok else "확인 필요: " + ", ".join(res.missing_info)
+    rec = ExecutionRecord(
+        tool="recommend_decision_time", input_summary=f"reservation_id={r.id}", ok=ok, error=msg,
+        after={"assumptions": res.assumptions, "read_only": True,
+               "candidates": [c.model_dump(mode="json") for c in res.candidates]},
+        sources=[r.source], actor_id=args.actor_id)
+    return DecisionTimeOut(
+        ok=ok, error=msg, error_code=None if ok else ErrorCode.MISSING_INFO,
+        recommended_at=res.best.at if res.best else None,
+        expected_cost_krw=res.best.expected_cost_krw if res.best else None,
+        candidates=[DecisionTimeCandidate(**c.model_dump()) for c in res.candidates],
+        assumptions=res.assumptions, missing_info=res.missing_info, reasoning=res.reasoning, record=rec)
+
+
 def calc_impact(args: ReservationIdIn) -> ImpactOut:
     """참석·조건 변경이 같은 여행 예약에 주는 영향 계산  (관련: T11, T12, T13, T18)
 
@@ -204,5 +235,6 @@ HANDLERS = {
     "calc_cost": calc_cost,
     "compare_options": compare_options,
     "calc_impact": calc_impact,
+    "recommend_decision_time": recommend_decision_time,
     "calc_travel_feasibility": calc_travel_feasibility,
 }
