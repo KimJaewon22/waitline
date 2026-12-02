@@ -88,7 +88,7 @@ class FeeTier(KstModel):
             return self.fee_krw
         if self.fee_percent == 0:
             return 0
-        if amount_krw is None:
+        if amount_krw is None or self.fee_percent is None:
             return None
         # float 곱은 1원 오차가 날 수 있어(50,000 x 0.29% = 144.99..) Decimal 로 계산한다
         return int(Decimal(amount_krw) * Decimal(str(self.fee_percent)) / 100)
