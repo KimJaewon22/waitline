@@ -103,7 +103,9 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
     cancel = [FeeTier(**t) for t in p.values["cancel"]]
     add = p.values.get("add_person")
     complete = p.values["policy_complete"] and not any(m.startswith("policy.cancel") for m in missing)
-    policy = Policy(registered=complete, cancel=cancel,
+    # 인원 추가 규정이 있는 것 같은데 읽지 못했으면(missing) '불가'가 아니라 '미확인'으로 둔다
+    add_unread = add is None and any(m.startswith("policy.add_person") for m in missing)
+    policy = Policy(registered=complete, cancel=cancel, add_person_registered=not add_unread,
                     add_person=AddPersonRule(**add) if add else None)
 
     external_ref = p.values.get("external_ref")
@@ -119,6 +121,7 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
             use_date=p.values["use_date"],
             use_end_date=p.values.get("use_end_date"),
             use_time=p.values.get("use_time"),
+            use_end_time=p.values.get("use_end_time"),
             party_size=p.values.get("party_size"),
             amount_krw=p.values.get("amount_krw"),
             min_participants=p.values.get("min_participants"),
@@ -139,7 +142,7 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
 
 
 # ---------- parse_event ----------
-_EVENT_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size", "amount_krw",
+_EVENT_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "use_end_time", "party_size", "amount_krw",
                  "min_participants", "arrival_deadline", "external_ref"}
 
 
@@ -200,7 +203,9 @@ def parse_event(args: ParseEventIn) -> ExtractOut:
             policy=Policy(registered=bool(cancel_raw),
                           cancel=[FeeTier(**t) for t in cancel_raw],
                           change=[FeeTier(**t) for t in raw_policy.get("change") or []],
-                          add_person=AddPersonRule(**raw_policy["add_person"]) if raw_policy.get("add_person") else None),
+                          add_person=AddPersonRule(**raw_policy["add_person"]) if raw_policy.get("add_person") else None,
+                          add_person_registered=raw_policy.get("add_person_registered", True),
+                          rate_class=raw_policy.get("rate_class")),
             source=Source(kind=SourceKind.EVENT, ref=args.event_id,
                           evidence=str(payload.get("source") or ("연동 시뮬레이션" if simulated else "외부 연동")),
                           simulated=simulated),

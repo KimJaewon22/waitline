@@ -12,7 +12,7 @@ from contracts import clock
 from contracts.models import Reservation
 from contracts.tool_specs import OptionKind, OptionResult, OptionSpec
 
-from .deadlines import cancel_fee_at
+from .deadlines import active_tier, cancel_fee_at
 
 
 def evaluate_option(r: Reservation, opt: OptionSpec, now: Optional[datetime] = None
@@ -26,6 +26,9 @@ def evaluate_option(r: Reservation, opt: OptionSpec, now: Optional[datetime] = N
         at = clock.to_kst(at)
         fee = cancel_fee_at(r, at)
         if fee is None:
+            tier = active_tier(r.policy.cancel, at) if r.policy.registered else None
+            if tier is not None and tier.fee_percent is not None:  # 비율 구간인데 금액을 모름
+                return None, ["예약 금액 (비율 수수료 계산)"]
             return None, [f"{at.strftime('%m/%d %H:%M')} 시점의 취소 수수료 규정"]
         return OptionResult(option=opt, fee_krw=fee, note=f"{at.strftime('%m/%d %H:%M')} 취소 수수료 {fee:,}원"), []
 
@@ -40,6 +43,8 @@ def evaluate_option(r: Reservation, opt: OptionSpec, now: Optional[datetime] = N
     elif n > r.party_size:
         rule = r.policy.add_person
         if rule is None:
+            if not r.policy.add_person_registered:
+                return None, ["인원 추가 규정 (확인서에서 읽지 못함, 불가가 아니라 미확인)"]
             return None, ["인원 추가 규정"]
         if rule.requires_availability:
             return None, ["잔여 수량"]

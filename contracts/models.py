@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -61,10 +62,36 @@ class Source(KstModel):
 
 
 class FeeTier(KstModel):
-    """'deadline 까지 처리하면 fee_krw 수수료'."""
+    """'deadline 까지 처리하면 수수료 부과'. 수수료는 정액(fee_krw) 또는 예약 금액 대비 비율(fee_percent) 중 하나.
+
+    다단계 구간은 FeeTier 여러 개로 표현한다 (Policy.cancel 참고).
+    """
     deadline: datetime
-    fee_krw: int = Field(ge=0)
+    fee_krw: Optional[int] = Field(default=None, ge=0)  # 정액 수수료
+    fee_percent: Optional[float] = Field(default=None, ge=0, le=100)  # 예약 금액 대비 %
     note: str = ""
+
+    @model_validator(mode="after")
+    def _exactly_one_fee(self) -> "FeeTier":
+        if (self.fee_krw is None) == (self.fee_percent is None):
+            raise ValueError("fee_krw 와 fee_percent 중 정확히 하나만 지정해야 한다")
+        return self
+
+    @property
+    def is_free(self) -> bool:
+        return self.fee_krw == 0 or self.fee_percent == 0
+
+    def fee_for(self, amount_krw: Optional[int]) -> Optional[int]:
+        """이 구간의 수수료(원). 비율 구간인데 예약 금액을 모르면 None (값을 만들지 않는다).
+        비율 수수료는 원 단위 미만을 버린다(절사)."""
+        if self.fee_krw is not None:
+            return self.fee_krw
+        if self.fee_percent == 0:
+            return 0
+        if amount_krw is None or self.fee_percent is None:
+            return None
+        # float 곱은 1원 오차가 날 수 있어(50,000 x 0.29% = 144.99..) Decimal 로 계산한다
+        return int(Decimal(amount_krw) * Decimal(str(self.fee_percent)) / 100)
 
 
 class AddPersonRule(KstModel):
@@ -76,8 +103,17 @@ class AddPersonRule(KstModel):
 
 
 class Policy(KstModel):
-    """취소·변경 규정: 기한과 수수료 목록. registered=False 면 조건 미등록(추측 금지)."""
+    """취소·변경 규정: 기한과 수수료 목록. registered=False 면 취소·변경 조건 미등록(추측 금지).
+
+    cancel/change 는 구간 여러 개(다단계)를 담는다. 주말·성수기 같은 차등은 예약 이용일에 해당하는
+    구간을 추출 시점에 골라 담고, 적용된 요금 구분은 rate_class 에 표시한다.
+    """
     registered: bool = True
+    # 인원 추가 규정을 읽었는지. False 면 '규정 미확인'이며 '인원 추가 불가'가 아니다.
+    # (add_person=None 이면서 True 는 '해당 규정이 없는 예약'. registered 와 분리한 이유: 취소 규정은
+    # 읽었는데 인원 추가만 못 읽은 경우에 취소 계산까지 막지 않기 위해서)
+    add_person_registered: bool = True
+    rate_class: Optional[str] = None  # 적용된 요금 구분 표시용 (예: "주말", "성수기"). 계산에는 쓰지 않는다
     cancel: List[FeeTier] = []
     change: List[FeeTier] = []
     add_person: Optional[AddPersonRule] = None
@@ -91,7 +127,8 @@ class Reservation(KstModel):
     owner_id: str
     use_date: date  # 이용 시작일
     use_end_date: Optional[date] = None  # 숙박 등 기간 예약의 종료일
-    use_time: Optional[time] = None  # 체험·식당 시각
+    use_time: Optional[time] = None  # 체험·식당 시각 (숙박은 체크인 시각)
+    use_end_time: Optional[time] = None  # 이용 종료 시각 (숙박은 체크아웃 시각). None=자료에 없음
     party_size: Optional[int] = Field(default=None, ge=1)  # 업체에 등록된 인원 (None=자료에 없음)
     amount_krw: Optional[int] = Field(default=None, ge=0)  # None=자료에 없음
     min_participants: Optional[int] = Field(default=None, ge=1)  # 실제 참여 최소 인원

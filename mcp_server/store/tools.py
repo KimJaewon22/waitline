@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 
 from contracts import clock, dedupe, seed
 from contracts.execution_log import ExecutionRecord
+from contracts.execution_log import BasisStep
 from contracts.models import (ActionKind, Attendance, AttendanceStatus, LocationKind,
                               ManagedLocation, Notification, Reservation, Room,
                               WaitTask, WaitTaskStatus)
@@ -166,7 +167,7 @@ def persist_mock_event(actor_id: str, draft: Reservation) -> ReservationOut:
 
 
 def correct_reservation(args: CorrectReservationIn) -> ReservationOut:
-    allowed = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size",
+    allowed = {"name", "vendor", "use_date", "use_end_date", "use_time", "use_end_time", "party_size",
                "amount_krw", "min_participants", "arrival_deadline", "policy", "external_ref"}
     if not args.changes or set(args.changes) - allowed:
         return _error(ReservationOut, "correct_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
@@ -401,23 +402,39 @@ def set_condition(args: SetConditionIn) -> ConditionOut:
 
 
 def set_buffer_minutes(args: SetBufferIn) -> BufferOut:
-    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30."""
+    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30.
+
+    trip_id 가 있으면 그 여행에만 적용(여행별 값), 없으면 전역 기본값(하위호환). 여행별 값이 없는 여행은 전역 기본값을 따른다.
+    """
+    trip = args.trip_id
     with db.connect() as conn:
         allowed = (_member(conn, args.actor_id, args.room_id) if args.room_id is not None
                    else conn.execute("SELECT 1 FROM users WHERE id=?", (args.actor_id,)).fetchone() is not None)
+        # 여행별 설정은 그 여행의 예약을 볼 수 있는 사람만 (없는 여행과 접근 불가 여행은 구분하지 않는다)
+        if allowed and trip is not None and not _trip_allowed(conn, args.actor_id, args.room_id, trip):
+            allowed = False
         if not allowed:
             return _error(BufferOut, "set_buffer_minutes", args.actor_id)
-        row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
+        key = f"buffer_minutes:{trip}" if trip else "buffer_minutes"
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if row is None and trip:  # 여행별 값이 없었다면 전역 기본값이 적용 중이었다
+            row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
         old = int(row[0]) if row else seed.BUFFER_MINUTES
-        conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
-                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(args.buffer_minutes),))
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(args.buffer_minutes)))
     from mcp_server.calc.data import InMemoryData, get_data_source
     source = get_data_source()
     if isinstance(source, InMemoryData):  # local demo mode keeps the value on the in-memory source
-        source.buffer_minutes = args.buffer_minutes
-    return BufferOut(buffer_minutes=args.buffer_minutes, record=_record(
-        "set_buffer_minutes", args.actor_id, True, before={"buffer_minutes": old},
-        after={"buffer_minutes": args.buffer_minutes}))
+        source.set_buffer(args.buffer_minutes, trip)
+    scope = f"여행 {trip}" if trip else "전역 기본값"
+    return BufferOut(buffer_minutes=args.buffer_minutes, trip_id=trip, record=_record(
+        "set_buffer_minutes", args.actor_id, True,
+        before={"buffer_minutes": old, **({"trip_id": trip} if trip else {})},
+        after={"buffer_minutes": args.buffer_minutes, **({"trip_id": trip} if trip else {})}
+    ).model_copy(update={"input_summary": f"set_buffer_minutes {scope} {args.buffer_minutes}분", "basis": [BasisStep(
+        title="처리 여유 시간 변경", inputs=[f"적용 범위: {scope}", f"이전 {old}분"],
+        rule="여행별 값이 있으면 그 값, 없으면 전역 기본값. 실제 마감은 바뀌지 않는다",
+        result=f"{args.buffer_minutes}분")]}))
 
 
 def get_conditions(args: TripIdIn) -> ConditionOut:
@@ -489,17 +506,20 @@ def list_wait_tasks(args: ListWaitTasksIn) -> WaitTaskOut:
         return WaitTaskOut(tasks=tasks, record=_record("list_wait_tasks", args.actor_id, True))
 
 
-def _buffer_minutes():
-    """The user-adjustable buffer lives on the calculation data source (T15)."""
+def _buffer_minutes(trip_id=None):
+    """The user-adjustable buffer lives on the calculation data source (T15). Per-trip value, else global default."""
     from mcp_server.calc.data import get_data_source
-    return getattr(get_data_source(), "buffer_minutes", seed.BUFFER_MINUTES)
+    source = get_data_source()
+    if hasattr(source, "buffer_for"):
+        return source.buffer_for(trip_id)
+    return getattr(source, "buffer_minutes", seed.BUFFER_MINUTES)
 
 
 def _deadline_content(reservation, now):
     """Reminder content from the calculation engine, so chat and calc agree."""
     from mcp_server.calc.deadlines import DecisionKind, calc_deadlines
 
-    buffer = _buffer_minutes()
+    buffer = _buffer_minutes(reservation.trip_id)
     cancel = calc_deadlines(reservation, [], [], now=now, buffer_minutes=buffer).get(DecisionKind.CANCEL)
     content = {"at": now.isoformat(), "buffer_minutes": buffer,
                "current_fee_krw": cancel.current_fee_krw if cancel else None,
@@ -507,7 +527,7 @@ def _deadline_content(reservation, now):
                "current_recommended_at": cancel.last_wait_at.isoformat() if cancel and cancel.last_wait_at else None,
                "cancel_status": cancel.status.value if cancel else None}
     tiers = sorted(reservation.policy.cancel, key=lambda t: t.deadline)
-    free = next((tier for tier in tiers if tier.fee_krw == 0), None)
+    free = next((tier for tier in tiers if tier.is_free), None)
     if free is None:
         return {"status": "condition_unknown", **content}
     remaining = now < free.deadline
@@ -574,6 +594,13 @@ def run_due_wait_tasks(args: RunDueIn) -> WaitTaskOut:
     return WaitTaskOut(tasks=changed, record=_record("run_due_wait_tasks", args.actor_id, True))
 
 
+def pending_user_ids(conn, reservation) -> list[str]:
+    """아직 응답하지 않은(미정) 참석자 id. 여행에 연결되지 않은 예약은 빈 목록."""
+    rows = conn.execute("SELECT payload FROM attendances WHERE trip_id=?", (reservation.trip_id,)).fetchall()
+    return sorted(a.user_id for a in (Attendance.model_validate_json(r[0]) for r in rows)
+                  if a.status == AttendanceStatus.PENDING)
+
+
 def pending_notifications():
     """Backend-only chat handoff. These rows have not been sent."""
     with db.connect() as conn:
@@ -605,6 +632,23 @@ def prepare_notification_delivery(key: str):
             return None
         content = _deadline_content(reservation, clock.now())
         content["target_user_id"] = task.target_user_id
+        queued = json.loads(row["payload"])
+        stage = queued.get("stage", 1)
+        # 독촉 단계는 발송 직전에 단계 조건을 다시 확인한다: 규정 확인됨, 기한 존재,
+        # 2차는 마감 전, 3차는 마감 도달. 대기열에 넣은 뒤 마감이 연장·삭제됐다면 보내지 않고 접는다.
+        stale = False
+        if stage > 1:
+            stale = (not reservation.policy.registered or not content.get("deadline_at")
+                     or (stage == 2 and content["status"] != "awaiting_reply")
+                     or (stage == 3 and content["status"] != "free_cancellation_ended"))
+        if stale:
+            conn.execute("UPDATE notification_outbox SET state='cancelled' WHERE dedupe_key=?", (key,))
+            return None
+        if stage > 1:
+            content.update({k: queued[k] for k in ("stage", "card_type", "organizer_id") if k in queued})
+            if stage == 3:
+                content["pending_user_ids"] = pending_user_ids(conn, reservation)
+                content["auto_absent_applied"] = False
         conn.execute("UPDATE notification_outbox SET payload=? WHERE dedupe_key=?",
                      (json.dumps(content, ensure_ascii=False), key))
         return {"dedupe_key": key, "room_id": row["room_id"],
@@ -622,9 +666,11 @@ def acknowledge_notification_delivery(key: str) -> Notification | None:
             return Notification.model_validate_json(existing[0])
         if row["state"] != "pending":
             return None
+        queued = json.loads(row["payload"])
         notification = Notification(id=str(uuid.uuid4()), room_id=row["room_id"],
-                                    card_type="wait_unanswered", reservation_id=row["reservation_id"],
-                                    dedupe_key=key, sent_at=clock.now(), content=json.loads(row["payload"]))
+                                    card_type=queued.get("card_type", "wait_unanswered"),
+                                    reservation_id=row["reservation_id"],
+                                    dedupe_key=key, sent_at=clock.now(), content=queued)
         conn.execute("INSERT INTO notifications VALUES (?,?,?)",
                      (notification.id, notification.model_dump_json(), key))
         conn.execute("UPDATE notification_outbox SET state='delivered' WHERE dedupe_key=?", (key,))
@@ -639,7 +685,8 @@ def end_wait_task(args: EndWaitTaskIn) -> WaitTaskOut:
         task = WaitTask.model_validate_json(row[0]) if row else None
         if not task or not _member(conn, args.actor_id, task.room_id) or (args.room_id and args.room_id != task.room_id):
             return _error(WaitTaskOut, "end_wait_task", args.actor_id)
-        changed = task.status == WaitTaskStatus.PENDING or _pending_outbox(conn, task.id)
+        # DONE(1차 알림 후 독촉 진행 중)도 종료할 수 있어야 '더 기다리지 마'가 2·3차 독촉을 멈춘다.
+        changed = task.status in (WaitTaskStatus.PENDING, WaitTaskStatus.DONE) or _pending_outbox(conn, task.id)
         if changed:
             _end_task(conn, task, args.reason)
         return WaitTaskOut(tasks=[task], deduplicated=not changed,

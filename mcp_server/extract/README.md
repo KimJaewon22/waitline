@@ -14,13 +14,16 @@
 - 인원 추가는 **'보장'이 명시된 경우만** `guaranteed_until` 을 둔다.
 - `ok=False` 면 초안 없음(파일 문제·이용일 없음). `ok=True` 라도 `missing_fields` 가 있으면 저장 전에 사용자에게 묻는다.
 - `dedupe_key` = `contracts.dedupe.reservation_key(예약번호 또는 파일 해시)`. 중복·충돌·변경 판정은 `check_duplicate`(store).
-- 허용 폴더(`EXTRACT_ALLOWED_DIRS`, 기본 `uploads/`·`testdata/`·`tests/`) 밖의 파일은 읽지 않는다.
+- 허용 폴더 밖의 파일은 읽지 않는다. 기본은 `uploads/` 뿐이며, 환경변수 `EXTRACT_ALLOWED_DIRS`(경로 구분자로 여러 개), `reader.allowed_dirs(extra=...)`, `reader.load_document(path, extra_dirs=...)` 로 폴더를 **추가**할 수 있다(대체 아님). 허용 범위 = 항상 `uploads/` + 환경변수 추가분 + 인자 추가분. 환경변수로 특정 폴더만 허용하던 배포도 이제 `uploads/` 가 함께 열린다. `testdata/`·`tests/` 는 기본 허용이 아니다.
+- '12/11 18:00 **이후** 취소: 30,000원' 처럼 기한 뒤 구간은 구간으로 저장하지 않고 `policy.cancel` 을 missing(불완전, `registered=False`)으로 남긴다. ('전까지' 구간으로 저장하면 뜻이 뒤집힌다.)
+- 이용 기간의 시각이 둘이면(`15:00 ~ 11:00`) 앞은 `use_time`, 뒤는 `use_end_time`(체크아웃). 셋 이상이면 정하지 않고 `use_time` 을 missing 으로 남긴다.
 
 ## 이미지
 
 `reader.set_transcriber(fn, name)` 로 전사 백엔드를 연결한다 (빌더·모델 확정 후, 12/4 이후).
 백엔드는 '보이는 글자만 그대로' 옮겨 적고(`reader.TRANSCRIBE_PROMPT`), 결과는 파일 SHA256 + 백엔드 + 프롬프트 버전으로 `.cache/` 에 캐시한다.
-실패·빈 결과는 캐시하지 않는다. 연결 전에는 이미지 입력이 `tool_failure` 로 답한다.
+실패·빈 결과는 캐시하지 않는다. 연결 전(운영 모드)에는 이미지 입력이 `tool_failure` 로 답한다 — 이 확장 지점(`set_transcriber`)만 남기고 실제 모델은 연결하지 않았다.
+
 
 ## 테스트 확인서 형식 (정우진 님과 합의할 안)
 

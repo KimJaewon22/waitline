@@ -179,7 +179,7 @@ function card(reservation) {
   row("이용일", dates);
   row("예약 인원", reservation.party_size == null ? "미등록" : numberFmt.format(reservation.party_size) + "명");
   row("결제 금액", reservation.amount_krw == null ? "미등록" : numberFmt.format(reservation.amount_krw) + "원");
-  const cutoff = (reservation.policy?.cancel || []).find(tier => tier.fee_krw === 0)?.deadline || reservation.free_cancel_before;
+  const cutoff = (reservation.policy?.cancel || []).find(tier => tier.is_free ?? (tier.fee_krw === 0 || tier.fee_percent === 0))?.deadline || reservation.free_cancel_before;
   if (cutoff) row("무료 취소", formatTime(cutoff) + " 전까지");
   if (reservation.min_participants) row("최소 참여", reservation.min_participants + "명");
   if (reservation.arrival_deadline) row("도착 마감", formatTime(reservation.arrival_deadline));
@@ -332,6 +332,8 @@ function renderReservations(rebuild = false) {
   access.textContent = wrongOwner ? "예약 소유자만 처리 이력을 기록할 수 있습니다." :
     differentRoom ? roomLabel(item.location.room_id) + "에서 처리할 수 있습니다." : "";
   byId("go-to-room").hidden = !item || !differentRoom;
+  byId("delivery").hidden = !item;
+  if (item) byId("ics-one").href = "/api/calendar/" + encodeURIComponent(item.id) + ".ics";
   renderHistory();
   renderNextActions();
   setEnabled();
@@ -356,12 +358,42 @@ function renderPending() {
   }
 }
 
+const openBasis = new Set();  // 다시 그려도 사용자가 펼친 근거 카드는 유지
+
+// 계산 근거: 입력 -> 규칙 -> 결과를 단계별 카드(타임라인)로. 색이 아니라 글머리 제목으로 구분한다.
+function basisBlock(entry, key) {
+  const steps = entry.basis || [];
+  const details = el("details", undefined, "basis");
+  details.open = openBasis.has(key);
+  details.addEventListener("toggle", () => details.open ? openBasis.add(key) : openBasis.delete(key));
+  details.append(el("summary", "계산 근거 " + steps.length + "단계"));
+  const timeline = el("ol", undefined, "basis-steps");
+  steps.forEach((step, index) => {
+    const item = el("li", undefined, "basis-step");
+    item.append(el("strong", (index + 1) + ". " + step.title, "basis-title"));
+    const flow = el("dl", undefined, "basis-flow");
+    flow.append(el("dt", "입력"));
+    const inputs = el("dd");
+    if (step.inputs?.length) {
+      const list = el("ul");
+      step.inputs.forEach(text => list.append(el("li", text)));
+      inputs.append(list);
+    } else inputs.textContent = "없음";
+    flow.append(inputs, el("dt", "규칙"), el("dd", step.rule || "없음"), el("dt", "결과"), el("dd", step.result || "없음", "basis-result"));
+    item.append(flow);
+    timeline.append(item);
+  });
+  details.append(timeline);
+  return details;
+}
+
 function renderLogs() {
   const list = byId("logs");
   list.replaceChildren();
   byId("log-count").textContent = state.logs.length + "건";
   if (!state.logs.length) list.append(el("li", "표시할 실행 내역이 없습니다.", "subtle"));
-  for (const entry of [...state.logs].reverse()) {
+  const total = state.logs.length;
+  [...state.logs].reverse().forEach((entry, position) => {
     const item = el("li", (entry.ok ? "성공" : "실패") + " · " + entry.tool);
     item.append(el("small", formatTime(entry.at) + (entry.input_summary ? " · " + entry.input_summary : "")));
     if (entry.error) item.append(el("small", entry.error));
@@ -372,8 +404,9 @@ function renderLogs() {
       if (entry.sources?.length) fields["정보 출처"] = entry.sources;
       item.append(detailBlock("상태와 출처", fields));
     }
+    if (entry.basis?.length) item.append(basisBlock(entry, entry.at + "|" + entry.tool + "|" + (total - position)));
     list.append(item);
-  }
+  });
 }
 
 function render(next) {

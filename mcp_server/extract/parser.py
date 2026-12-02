@@ -63,6 +63,13 @@ def find_dates(line: str) -> List[DateHit]:
 
 def find_time(text: str) -> Optional[time]:
     """문자열에서 첫 시각. 날짜 숫자와 겹치지 않도록 호출 쪽에서 날짜 뒤 부분만 넘긴다."""
+    times = find_times(text)
+    return times[0] if times else None
+
+
+def find_times(text: str) -> List[time]:
+    """문자열의 모든 시각 (등장 순서). find_time 과 같은 규칙."""
+    out: List[time] = []
     for m in _TIME.finditer(text):
         h = int(m["h"])
         mi = int(m["mi"] or m["mi2"] or 0)
@@ -71,8 +78,8 @@ def find_time(text: str) -> Optional[time]:
         if m["ampm"] == "오전" and h == 12:
             h = 0
         if 0 <= h <= 23 and 0 <= mi <= 59:
-            return time(h, mi)
-    return None
+            out.append(time(h, mi))
+    return out
 
 
 def find_amounts(line: str) -> List[int]:
@@ -231,9 +238,40 @@ def _deadline_on(doc: _Doc, line: str, p: Parsed, field_name: str) -> Optional[d
     return datetime.combine(d, t, tzinfo=KST)
 
 
+def _period_times(v: str, hits: List[DateHit]) -> Tuple[Optional[time], Optional[time], Optional[str]]:
+    """이용 기간 값에서 (시작 시각, 종료 시각, 애매한 이유).
+
+    '2026-12-20 15:00 ~ 2026-12-22 11:00', '2026-12-20 ~ 2026-12-22 (15:00 ~ 11:00)' 처럼
+    시각이 둘이면 앞이 시작, 뒤가 종료. 하나일 때는 두 번째 날짜 뒤에 있으면 종료 시각, 아니면 시작 시각.
+    셋 이상이면 어느 것이 무엇인지 정할 수 없어 둘 다 비운다.
+    """
+    masked = v
+    for h in hits:  # 날짜 숫자를 시각으로 읽지 않게 가린다
+        masked = masked[:h.start] + " " * (h.end - h.start) + masked[h.end:]
+    times = find_times(masked)
+    if len(times) > 2:
+        return None, None, "이용 시각이 3개 이상이라 시작·종료를 정할 수 없음"
+    if len(times) == 2:
+        return times[0], times[1], None
+    if not times:
+        return None, None, None
+    only = times[0]
+    if len(hits) > 1:
+        first = next(m for m in _TIME.finditer(masked))
+        if first.start("h") >= hits[1].end:
+            return None, only, None
+    return only, None, None
+
+
 def _norm(line: str) -> str:
     """표 줄('| a | b |')과 일반 줄('a b')을 같은 모양으로 맞춘다."""
     return " ".join(line.replace("|", " ").replace(":", " ").split())
+
+
+def _is_after_deadline(line: str) -> bool:
+    """첫 날짜 뒤에 '이후/부터' 가 오면 '그 시각 이후' 구간. ('이후 수수료: 12월 11일 18:00 전까지' 는 제목일 뿐이라 해당 없음)"""
+    hits = find_dates(line)
+    return bool(hits) and bool(re.search(r"이후|부터", line[hits[0].end:]))
 
 
 def _parse_cancel(doc: _Doc, p: Parsed) -> Tuple[List[dict], bool]:
@@ -261,6 +299,13 @@ def _parse_cancel(doc: _Doc, p: Parsed) -> Tuple[List[dict], bool]:
             continue  # PDF 에서 글자와 표로 같은 줄이 두 번 나온 경우
         done.add(key)
         seen_cancel = True
+        if _is_after_deadline(ln):
+            # 'X 이후 취소: N원' 은 X 이전과 정반대 구간이다. 'X 전까지 N원' 구간으로 저장하면 의미가 뒤집히므로
+            # 구간을 만들지 않고 불완전(확인 필요)로 남긴다.
+            p.miss("policy.cancel", f"'이후' 구간은 기한 이전 구간과 반대라 구간으로 저장하지 않음 (확인 필요): {ln}")
+            p.evidence["policy.cancel"] = (p.evidence.get("policy.cancel", "") + " / " + ln).strip(" /")
+            complete = False
+            continue
         deadline = _deadline_on(doc, ln, p, "policy.cancel")
         amounts = find_amounts(ln)
         if "무료" in ln and not any(amounts):
@@ -381,8 +426,10 @@ def parse_text(text: str) -> Parsed:
         if start is None or (len(hits) > 1 and end is None):
             p.miss("use_date", "연도를 확정할 수 없음")
             continue
-        t = find_time(v[hits[0].end:hits[1].start] if len(hits) > 1 else v[hits[0].end:])
-        parsed_periods.append(((start, end, t), ln))
+        t, end_t, why = _period_times(v, hits)
+        if why:
+            p.miss("use_time", f"{why}: {v}")
+        parsed_periods.append(((start, end, t, end_t), ln))
     if not parsed_periods:
         for why in period_errors:
             p.miss("use_date", why)
@@ -390,7 +437,7 @@ def parse_text(text: str) -> Parsed:
     if "use_period" in p.missing:
         p.missing[p.missing.index("use_period")] = "use_date"
     if "use_period" in p.values:
-        start, end, t = p.values.pop("use_period")
+        start, end, t, end_t = p.values.pop("use_period")
         line = p.evidence.pop("use_period")
         p.values["use_date"] = start
         p.evidence["use_date"] = line
@@ -398,6 +445,8 @@ def parse_text(text: str) -> Parsed:
             p.values["use_end_date"] = end
         if t:
             p.values["use_time"] = t
+        if end_t:
+            p.values["use_end_time"] = end_t
 
     def _int_field(key: str, finder, required: bool) -> None:
         cands = []

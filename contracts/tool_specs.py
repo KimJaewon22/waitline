@@ -185,10 +185,12 @@ class ConditionOut(ToolResult):
 class SetBufferIn(Actor):
     """처리 여유 시간(기본 30분) 변경. 실제 마감은 그대로이고 권장 처리 시각만 달라진다 (T15)."""
     buffer_minutes: int = Field(ge=0, le=1440)
+    trip_id: Optional[str] = None  # 지정하면 그 여행에만 적용, 없으면 전역 기본값 (하위호환)
 
 
 class BufferOut(ToolResult):
     buffer_minutes: int = 30
+    trip_id: Optional[str] = None  # 적용 범위: None 이면 전역 기본값
 
 
 # ---------- 결정 계산 (calc) ----------
@@ -232,6 +234,33 @@ class CostOut(ToolResult):
     fee_krw: int = 0
     refund_krw: Optional[int] = None  # 금액·규정이 없으면 None (0 으로 대체 금지)
     per_person_krw: Optional[int] = None  # 금액·인원이 없으면 None
+
+
+class DecisionTimeIn(Actor):
+    """답변 지연 모델 파라미터. 값은 가정이며 결과에 그대로 돌려준다."""
+    reservation_id: str
+    late_prob: float = Field(default=0.3, ge=0, le=1)  # 예정 시각을 넘겨 늦게 답할 확률
+    decline_prob: float = Field(default=0.3, ge=0, le=1)  # 답한 사람이 불참일 확률
+    late_delay_minutes: int = Field(default=1440, ge=0)  # 늦은 답변은 예정 시각보다 이만큼 뒤
+    unnecessary_cancel_loss_krw: int = Field(default=0, ge=0)  # 불필요한 취소의 추가 손실
+
+
+class DecisionTimeCandidate(BaseModel):
+    at: datetime
+    fee_krw: int
+    p_confirmed: float  # 이 시각에 인원 충족이 확정될 확률
+    expected_cost_krw: float
+    label: str = ""
+
+
+class DecisionTimeOut(ToolResult):
+    """읽기 전용. 추천일 뿐 취소·결제를 하지 않는다. 근거가 부족하면 MISSING_INFO."""
+    recommended_at: Optional[datetime] = None
+    expected_cost_krw: Optional[float] = None
+    candidates: List[DecisionTimeCandidate] = []
+    assumptions: dict = {}
+    missing_info: List[str] = []
+    reasoning: List[str] = []
 
 
 class OptionKind(str, Enum):
@@ -382,13 +411,14 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("record_attendance", Area.ATTENDANCE, "참석 응답·답변 예정 시각 기록", RecordAttendanceIn, AttendanceOut, "store", "T11 T12 T20"),
     _t("get_attendance", Area.ATTENDANCE, "여행별 참석 현황 조회", TripIdIn, AttendanceOut, "store", "T11 T12 T13 T20"),
     _t("set_condition", Area.ATTENDANCE, "여행 진행 조건 설정", SetConditionIn, ConditionOut, "store", "T13"),
-    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15"),
+    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, trip_id로 여행별 설정, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15"),
     _t("get_conditions", Area.ATTENDANCE, "여행별 진행 조건 조회", TripIdIn, ConditionOut, "store", "T12 T13"),
     # 결정 계산
     _t("calc_last_wait", Area.CALC, "결정 항목별 실제 마감·권장 처리 시각 계산", LastWaitIn, LastWaitOut, "calc", "T12 T13 T15 T16 T17"),
     _t("calc_cost", Area.CALC, "특정 시점의 취소·변경 비용 계산", CostIn, CostOut, "calc", "T14 T15"),
     _t("compare_options", Area.CALC, "선택지별 비용 비교(읽기 전용)", CompareOptionsIn, CompareOptionsOut, "calc", "T14"),
     _t("calc_impact", Area.CALC, "참석·조건 변경이 같은 여행 예약에 주는 영향 계산", ReservationIdIn, ImpactOut, "calc", "T11 T12 T13 T18"),
+    _t("recommend_decision_time", Area.CALC, "취소 수수료 구간·답변 지연 확률 기반 최적 결정 시점 추천", DecisionTimeIn, DecisionTimeOut, "calc", "T12 T15"),
     _t("calc_travel_feasibility", Area.CALC, "이동 시간 기반 도착 가능성 계산", TravelFeasibilityIn, TravelFeasibilityOut, "calc", "T23 T24"),
     # 대기 작업
     _t("create_wait_task", Area.WAIT, "대기 작업 등록(중복 키로 재전달 방지)", CreateWaitTaskIn, WaitTaskOut, "store", "T19 T20 T21"),

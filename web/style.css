@@ -118,9 +118,20 @@ dialog::backdrop { background: rgb(25 48 35 / 36%); }
 .record-detail summary { font-size: .8rem; color: var(--accent); }
 .record-detail pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
 summary { cursor: pointer; font-weight: 660; }
+.basis { padding: 4px 0; }
+.basis summary { font-size: .8rem; color: var(--accent); }
+.basis-steps { list-style: none; margin: 6px 0 2px; padding: 0 0 0 10px; border-left: 2px solid var(--line); }
+.basis-step { margin: 0 0 8px; padding: 7px 10px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; }
+.basis-title { display: block; font-size: .84rem; }
+.basis-flow { margin: 4px 0 0; font-size: .8rem; }
+.basis-flow dt { margin-top: 4px; font-weight: 660; color: var(--muted); }
+.basis-flow dt::after { content: " →"; }
+.basis-flow dd { margin: 0; overflow-wrap: anywhere; }
+.basis-flow ul { margin: 0; padding-left: 16px; }
+.basis-flow .basis-result { font-weight: 660; }
 .download-list li, .logs li { margin: 6px 0; overflow-wrap: anywhere; }
 .download-list a { color: var(--accent); }
-.logs { max-height: 225px; overflow: auto; font-size: .84rem; }
+.logs { max-height: 360px; overflow: auto; font-size: .84rem; }
 @media (max-width: 1050px) {
   .workspace { grid-template-columns: minmax(0, 1fr) 250px; gap: 12px; padding: 12px 18px; }
   .rooms-panel { grid-column: 1/-1; display: flex; align-items: center; gap: 10px; padding: 0; }
@@ -150,3 +161,11 @@ summary { cursor: pointer; font-weight: 660; }
   .action-list { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .tool-row { align-items: stretch; }
 }
+.delivery { padding: 12px 0 4px; }
+.channel { border: 1px solid #cfdfce; border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: #fff; }
+.channel.planned { background: #f4f4f1; border-style: dashed; }
+.channel p { margin: 4px 0 8px; font-size: .8rem; }
+.channel a.button { display: inline-block; text-decoration: none; color: inherit; }
+.badge { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 10px; font-size: .74rem; font-weight: 700; }
+.badge.done { background: #dcefdc; color: #1d5a33; border: 1px solid #a8cfae; }
+.badge.plan { background: #f1e8d0; color: #7a5a14; border: 1px solid #dcc98f; }

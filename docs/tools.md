@@ -21,12 +21,13 @@
 | `record_attendance` | 참석·조건 | RecordAttendanceIn: trip_id, user_id, status, expected_reply_at? | AttendanceOut: attendances | 팀원2 | T11, T12, T20 |
 | `get_attendance` | 참석·조건 | TripIdIn: trip_id | AttendanceOut: attendances | 팀원2 | T11, T12, T13, T20 |
 | `set_condition` | 참석·조건 | SetConditionIn: trip_id, kind, params? | ConditionOut: conditions | 팀원2 | T13 |
-| `set_buffer_minutes` | 참석·조건 | SetBufferIn: buffer_minutes | BufferOut: buffer_minutes | 팀원2 | T15 |
+| `set_buffer_minutes` | 참석·조건 | SetBufferIn: buffer_minutes, trip_id? | BufferOut: buffer_minutes, trip_id | 팀원2 | T15 |
 | `get_conditions` | 참석·조건 | TripIdIn: trip_id | ConditionOut: conditions | 팀원2 | T12, T13 |
 | `calc_last_wait` | 결정 계산 | LastWaitIn: reservation_id | LastWaitOut: decisions, last_wait_at, deadline_at, applied_tier, buffer_minutes, reasoning | 팀장 | T12, T13, T15, T16, T17 |
 | `calc_cost` | 결정 계산 | CostIn: reservation_id, at?, operation? | CostOut: fee_krw, refund_krw, per_person_krw | 팀장 | T14, T15 |
 | `compare_options` | 결정 계산 | CompareOptionsIn: reservation_id, options | CompareOptionsOut: results | 팀장 | T14 |
 | `calc_impact` | 결정 계산 | ReservationIdIn: reservation_id | ImpactOut: conditions_met, headcount_yes, headcount_pending, affected_reservation_ids, recommendation | 팀장 | T11, T12, T13, T18 |
+| `recommend_decision_time` | 결정 계산 | DecisionTimeIn: reservation_id, late_prob?, decline_prob?, late_delay_minutes?, unnecessary_cancel_loss_krw? | DecisionTimeOut: recommended_at, expected_cost_krw, candidates, assumptions, missing_info, reasoning | 팀장 | T12, T15 |
 | `calc_travel_feasibility` | 결정 계산 | TravelFeasibilityIn: reservation_id, origin, arrival_at | TravelFeasibilityOut: expected_arrival, arrival_deadline, margin_minutes, feasible, missing_info, travel_source | 팀장 | T23, T24 |
 | `create_wait_task` | 대기 작업 | CreateWaitTaskIn: reservation_id, target_user_id?, check_at, last_wait_at?, dedupe_key? | WaitTaskOut: tasks | 팀원2 | T19, T20, T21 |
 | `list_wait_tasks` | 대기 작업 | ListWaitTasksIn: reservation_id? | WaitTaskOut: tasks | 팀원2 | T19, T22 |
