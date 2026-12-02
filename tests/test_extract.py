@@ -369,55 +369,8 @@ def no_backend(monkeypatch):
 
 
 def test_bundled_image_is_rejected_in_production_mode(no_backend, monkeypatch):
-    monkeypatch.delenv("EXTRACT_FIXTURE_MODE", raising=False)
     out = run_path(R01_IMG / "confirmation.png")
     assert out.ok is False and out.error_code == ErrorCode.TOOL_FAILURE and "전사 백엔드" in out.error
-
-
-@pytest.mark.parametrize("value", ["0", "", "no"])
-def test_fixture_mode_off_values_do_not_enable(no_backend, monkeypatch, value):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", value)
-    assert run_path(R01_IMG / "confirmation.png").ok is False
-
-
-def test_fixture_mode_bundled_image_matches_text_result(no_backend, monkeypatch):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
-    img = run_path(R01_IMG / "confirmation.png")
-    txt = run_path(R01_IMG / "confirmation.txt")
-    assert img.ok and img.reservation_draft.source.kind == SourceKind.IMAGE
-    a, b = img.reservation_draft, txt.reservation_draft
-    for k in _COMPARED:
-        assert getattr(a, k) == getattr(b, k), k
-    assert tiers(a) == tiers(b) and a.policy == b.policy and img.missing_fields == txt.missing_fields
-
-
-def test_fixture_mode_masked_and_conflicting_images(no_backend, monkeypatch):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
-    masked = run_path(R01_IMG / "missing-free-cancellation-date.png")
-    assert masked.ok and "policy.cancel" in masked.missing_fields and masked.reservation_draft.policy.registered is False
-    changed = run_path(R01_IMG / "conflicting-amount.png")
-    assert changed.ok and changed.reservation_draft.amount_krw == 250000
-
-
-def test_fixture_mode_unknown_image_is_still_rejected(no_backend, monkeypatch, tmp_path):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
-    monkeypatch.setenv("EXTRACT_ALLOWED_DIRS", str(tmp_path))
-    img = tmp_path / "other.png"
-    img.write_bytes(b"\x89PNG not a bundled image")
-    out = run_path(img)
-    assert out.ok is False and out.error_code == ErrorCode.TOOL_FAILURE
-
-
-def test_real_transcriber_takes_precedence_over_fixture_mode(no_backend, monkeypatch):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
-    monkeypatch.setenv("EXTRACT_CACHE_DIR", str(Path(__file__).parent / ".nocache2"))
-    reader.set_transcriber(lambda d, m: "상품명: 가짜\n이용일: 2026-12-20\n결제 금액: 1,000원", "fake2")
-    try:
-        out = run_path(R01_IMG / "confirmation.png")
-        assert out.ok and out.reservation_draft.name == "가짜"
-    finally:
-        import shutil
-        shutil.rmtree(Path(__file__).parent / ".nocache2", ignore_errors=True)
 
 
 # ---------- 허용 폴더 ----------

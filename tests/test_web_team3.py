@@ -66,14 +66,6 @@ def test_calculation_clock_and_upload_handling(browser):
     assert browser.post("/api/test/reset", json={}).json()["now"] == seed.BASE_TIME.isoformat()
 
 
-def test_image_upload_in_explicit_fixture_mode(browser, monkeypatch):
-    monkeypatch.setenv("EXTRACT_FIXTURE_MODE", "1")
-    ok = browser.post("/api/upload", files={"file":("renamed.png",(FIXTURES/"R01/confirmation.png").read_bytes())})
-    assert ok.status_code == 200 and "분석된 예약 초안" in ok.json()["notice"]
-    other = browser.post("/api/upload", files={"file":("x.png", b"PNG unknown")})
-    assert other.status_code == 400 and "동봉 이미지만" in other.json()["detail"]
-
-
 def test_mcp_group_delivery_reaches_web_once(browser):
     browser.post("/api/room", json={"room_id":"G01"})
     payload = {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
