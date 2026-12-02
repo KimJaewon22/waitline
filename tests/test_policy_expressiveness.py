@@ -71,3 +71,27 @@ def test_no_add_person_rule_by_design_has_no_decision(ds):
     r = ds.get_reservation("R02")  # 인원 추가 규정이 없는 예약
     assert r.policy.add_person_registered is True
     assert report_for(r, ds).get(DecisionKind.ADD_PERSON) is None
+
+
+def test_percent_fee_has_no_float_error():
+    assert FeeTier(deadline=kst(12, 10, 18), fee_percent=0.29).fee_for(50_000) == 145
+    assert FeeTier(deadline=kst(12, 10, 18), fee_percent=33.3).fee_for(10_000) == 3330
+    assert FeeTier(deadline=kst(12, 10, 18), fee_percent=10).fee_for(10_005) == 1000  # 원 미만 절사
+
+
+def test_parse_event_preserves_add_person_registered_and_rate_class():
+    from contracts.tool_specs import ParseEventIn
+    from mcp_server.extract.tools import parse_event
+    payload = {"external_ref": "X-1", "name": "행사", "use_date": "2026-12-20", "simulated": True,
+               "policy": {"cancel": [{"deadline": "2026-12-10T18:00:00+09:00", "fee_percent": 0}],
+                          "add_person_registered": False, "rate_class": "주말"}}
+    out = parse_event(ParseEventIn(actor_id="u_user", event_id="E1", payload=payload))
+    pol = out.reservation_draft.policy
+    assert pol.add_person_registered is False and pol.rate_class == "주말"
+    assert pol.cancel[0].is_free
+
+
+def test_web_detail_treats_zero_percent_tier_as_free():
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parents[1] / "web" / "chat.js").read_text(encoding="utf-8")
+    assert "fee_percent === 0" in js
