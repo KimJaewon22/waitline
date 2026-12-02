@@ -8,7 +8,7 @@ from contracts import clock
 from contracts.models import Room
 from contracts.tool_specs import RunDueIn
 
-from . import db
+from . import db, escalation
 from .tools import run_due_wait_tasks
 
 log = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ def tick() -> None:
             result = run_due_wait_tasks(RunDueIn(actor_id=room.member_ids[0], room_id=room.id))
             if not result.ok:
                 log.warning("room %s: %s", room.id, result.error)
+    # 1차 알림이 방에 전달된 뒤의 2차 강조·3차 주최자 안내. 자동 불참 처리는 하지 않는다.
+    escalation.run_escalations()
 
 
 def sync_clock() -> None:

@@ -129,30 +129,51 @@ class DemoState:
             return
         with self.lock:
             for queued in store_tools.pending_notifications():
-                ready = store_tools.prepare_notification_delivery(queued["dedupe_key"])
-                if ready is None:
+                try:
+                    self._deliver_queued(queued)
+                except Exception:  # 한 알림의 오류가 뒤따르는 알림 전달을 막지 않는다 (미전달로 남아 다음에 재시도)
                     continue
-                room = ready["room_id"]
-                members = ROOMS[room].member_ids
-                content = ready["content"]
-                deadline = content.get("deadline_at")
-                recommended = content.get("recommended_at")
-                fmt = lambda value: datetime.fromisoformat(value).strftime("%m/%d %H:%M")
-                if content["status"] == "free_cancellation_ended":
-                    text = f"답변이 아직 없습니다. 무료 취소 마감 {fmt(deadline)}이 지났습니다."
-                    fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
-                    if fee is not None and until:
-                        text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
-                    text += " 현재 조건을 확인해 주세요."
-                elif deadline and recommended:
-                    text = f"답변이 아직 없습니다. 처리 권장 {fmt(recommended)}, 실제 마감 {fmt(deadline)}입니다."
-                else:
-                    text = "답변이 아직 없습니다. 예약 조건을 확인해 주세요."
-                sent = self.notify(members[0], room, None, "wait_unanswered",
-                                   ready["reservation_id"], {**content, "text": text, "sender": "assistant"},
-                                   ready["dedupe_key"], tool="send_message")
-                if sent.ok and sent.delivered:
-                    store_tools.acknowledge_notification_delivery(ready["dedupe_key"])
+
+    def _deliver_queued(self, queued):
+        ready = store_tools.prepare_notification_delivery(queued["dedupe_key"])
+        if ready is None:
+            return
+        room = ready["room_id"]
+        members = ROOMS[room].member_ids
+        content = ready["content"]
+        deadline = content.get("deadline_at")
+        recommended = content.get("recommended_at")
+        fmt = lambda value: datetime.fromisoformat(value).strftime("%m/%d %H:%M") if value else "미확인"
+        if content["status"] == "free_cancellation_ended":
+            text = f"답변이 아직 없습니다. 무료 취소 마감 {fmt(deadline)}이 지났습니다."
+            fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
+            if fee is not None and until:
+                text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
+            text += " 현재 조건을 확인해 주세요."
+        elif deadline and recommended:
+            text = f"답변이 아직 없습니다. 처리 권장 {fmt(recommended)}, 실제 마감 {fmt(deadline)}입니다."
+        else:
+            text = "답변이 아직 없습니다. 예약 조건을 확인해 주세요."
+        card_type, recipient = "wait_unanswered", None
+        stage = content.get("stage", 1)
+        who = USERS[content["target_user_id"]].name if content.get("target_user_id") in USERS else "참석자"
+        if stage == 2:
+            card_type = content["card_type"]
+            text = (f"[2차 독촉] {who}님의 응답이 아직 없습니다. 처리 권장 {fmt(recommended)}이 되었고 "
+                    f"실제 무료 취소 마감은 {fmt(deadline)}입니다. 서둘러 답해 주세요.")
+        elif stage == 3:
+            card_type, recipient = content["card_type"], content["organizer_id"]
+            names = ", ".join(USERS[u].name for u in content.get("pending_user_ids", []) if u in USERS) or who
+            text = (f"[주최자 안내] 무료 취소 마감 {fmt(deadline)}까지 응답하지 않은 사람: {names}. "
+                    "자동으로 불참 처리하거나 취소하지 않았습니다. 직접 확인하고 결정해 주세요.")
+            fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
+            if fee is not None and until:
+                text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
+        sent = self.notify(members[0], room, recipient, card_type,
+                           ready["reservation_id"], {**content, "text": text, "sender": "assistant"},
+                           ready["dedupe_key"], tool="send_message")
+        if sent.ok and sent.delivered:
+            store_tools.acknowledge_notification_delivery(ready["dedupe_key"])
 
     def validate_room(self, actor, room):
         room = room or PRIVATE
