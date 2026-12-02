@@ -28,6 +28,10 @@ from contracts.tool_specs import ErrorCode, ExtractIn, ExtractOut, ParseEventIn
 
 from .parser import parse_text
 from .reader import ReadError, load_document
+from .vision import install_from_env
+
+# 환경 변수(EXTRACT_VISION_PROVIDER·EXTRACT_VISION_MODEL·LLM_API_KEY)가 갖춰졌을 때만 이미지 판독기를 연결한다
+install_from_env()
 
 UNNAMED = "이름 미확인 예약"  # 예약명은 필수 필드라 비울 수 없다. missing_fields 에 'name' 이 함께 남는다.
 FIELD_ORDER = ["name", "use_date", "party_size", "amount_krw", "policy.cancel",
