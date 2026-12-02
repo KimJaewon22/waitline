@@ -69,11 +69,11 @@ def _won(v) -> str:
     return "미상" if v is None else f"{v:,}원"
 
 
-def _decision_basis(d, now) -> BasisStep:
+def _decision_basis(d, now, amount_krw=None) -> BasisStep:
     """결정 항목 하나의 근거: 입력(마감·여유·현재 시각) -> 규칙 -> 결과(권장 처리 시각·판정)."""
     inputs = [f"현재 시각 {_fmt(now)}", f"실제 마감 {_fmt(d.deadline_at)}", f"처리 여유 {d.buffer_minutes}분"]
     if d.applied_tier is not None:
-        inputs.append(f"적용 구간 수수료 {_won(d.applied_tier.fee_krw)}")
+        inputs.append(f"적용 구간 수수료 {_won(d.applied_tier.fee_for(amount_krw))}")
     if d.depends_on:
         inputs.append("답변 대기: " + ", ".join(d.depends_on))
     if d.missing_info:
@@ -109,7 +109,7 @@ def calc_last_wait(args: LastWaitIn) -> LastWaitOut:
     after = {"decisions": [d.model_dump(mode="json") for d in report.decisions]}
     rec = ExecutionRecord(tool="calc_last_wait", input_summary=f"reservation_id={r.id}",
                           ok=True, after=after, sources=[r.source], actor_id=args.actor_id,
-                          basis=[_decision_basis(d, report.now) for d in report.decisions])
+                          basis=[_decision_basis(d, report.now, r.amount_krw) for d in report.decisions])
     missing = [m for d in report.decisions for m in d.missing_info]
     return LastWaitOut(
         ok=True, decisions=[DecisionDeadline(
@@ -193,7 +193,7 @@ def recommend_decision_time(args: DecisionTimeIn) -> DecisionTimeOut:
     ds = get_data_source()
     res = _recommend(
         r, ds.trip_attendances(r.trip_id) if r.trip_id else [],
-        ds.trip_conditions(r.trip_id) if r.trip_id else [], buffer_minutes=ds.buffer_minutes,
+        ds.trip_conditions(r.trip_id) if r.trip_id else [], buffer_minutes=_buffer_for(ds, r.trip_id),
         late_prob=args.late_prob, decline_prob=args.decline_prob,
         late_delay_minutes=args.late_delay_minutes,
         unnecessary_cancel_loss_krw=args.unnecessary_cancel_loss_krw)

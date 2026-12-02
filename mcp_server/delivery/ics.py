@@ -8,7 +8,7 @@ UID 는 예약 id·종류로 결정되어, 다시 내려받아 가져와도 중�
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Iterable
+from typing import Callable, Iterable, Union
 
 from contracts import clock
 from contracts.models import Reservation
@@ -66,7 +66,12 @@ def reservation_events(r: Reservation, stamp: str, buffer_minutes: int) -> list[
     where = f" ({r.vendor})" if r.vendor else ""
     if r.use_time is not None:
         begin = clock.to_kst(datetime.combine(r.use_date, r.use_time))
-        start = [f"DTSTART:{_utc(begin)}", f"DTEND:{_utc(begin + DEFAULT_DURATION)}"]
+        end = begin + DEFAULT_DURATION
+        if r.use_end_time is not None:  # 체크아웃 등 종료 시각이 있으면 그대로 쓴다 (종료 날짜가 없으면 이용일 당일)
+            stop = clock.to_kst(datetime.combine(r.use_end_date or r.use_date, r.use_end_time))
+            if stop > begin:
+                end = stop
+        start = [f"DTSTART:{_utc(begin)}", f"DTEND:{_utc(end)}"]
     else:
         last = r.use_end_date or r.use_date
         start = [f"DTSTART;VALUE=DATE:{_day(r.use_date)}",
@@ -79,7 +84,7 @@ def reservation_events(r: Reservation, stamp: str, buffer_minutes: int) -> list[
         return events  # 규정 미확인: 남은 구간을 확정 마감·알람으로 내보내지 않는다(추측 금지)
     for label, tiers in (("취소", r.policy.cancel), ("변경", r.policy.change)):
         for tier in tiers:
-            if tier.fee_krw != 0:
+            if not tier.is_free:
                 continue
             kind = "cancel" if label == "취소" else "change"
             alarms = [_alarm(f"{r.name} 무료 {label} 마감까지 {buffer_minutes}분 남았습니다. 지금 결정하세요.",
@@ -94,13 +99,15 @@ def reservation_events(r: Reservation, stamp: str, buffer_minutes: int) -> list[
     return events
 
 
-def build_calendar(reservations: Iterable[Reservation], *, buffer_minutes: int = DEFAULT_BUFFER_MINUTES,
+def build_calendar(reservations: Iterable[Reservation], *,
+                   buffer_minutes: Union[int, Callable[[Reservation], int]] = DEFAULT_BUFFER_MINUTES,
                    name: str = "예약 도우미") -> str:
     stamp = _utc(clock.now())
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", f"PRODID:{PRODID}", "CALSCALE:GREGORIAN",
              "METHOD:PUBLISH", f"X-WR-CALNAME:{escape(name)}", "X-WR-TIMEZONE:Asia/Seoul"]
     for r in reservations:
-        for event in reservation_events(r, stamp, buffer_minutes):
+        buffer = buffer_minutes(r) if callable(buffer_minutes) else buffer_minutes  # 여행별 처리 여유 시간
+        for event in reservation_events(r, stamp, buffer):
             lines += event
     lines.append("END:VCALENDAR")
     return "\r\n".join(part for line in lines for part in fold(line)) + "\r\n"

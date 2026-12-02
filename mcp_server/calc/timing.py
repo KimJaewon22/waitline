@@ -115,8 +115,8 @@ def recommend_decision_time(
     for uid in required:
         if uid not in by_user:
             out.missing_info.append(f"필수 참석자 {uid}의 참석 응답")
-    if any(t.fee_krw is None for t in r.policy.cancel):  # 금액 미상 구간은 비용을 만들지 않는다
-        out.missing_info.append("취소 수수료 금액")
+    if any(t.fee_for(r.amount_krw) is None for t in r.policy.cancel):  # 금액 미상 구간은 비용을 만들지 않는다
+        out.missing_info.append("예약 금액 (비율 수수료 계산)" if r.amount_krw is None else "취소 수수료 금액")
     if out.missing_info:
         out.reasoning.append("근거가 부족해 추천 시각을 계산하지 않는다.")
         return out
@@ -154,8 +154,9 @@ def recommend_decision_time(
         if tier is None:
             continue
         p_ok = p_ok_at(at)
-        cost = (1 - p_ok) * tier.fee_krw + unnecessary_cancel_loss_krw * max(p_final - p_ok, 0.0)
-        cands.append(TimingCandidate(at=at, fee_krw=tier.fee_krw, p_confirmed=round(p_ok, 4),
+        fee = tier.fee_for(r.amount_krw)
+        cost = (1 - p_ok) * fee + unnecessary_cancel_loss_krw * max(p_final - p_ok, 0.0)
+        cands.append(TimingCandidate(at=at, fee_krw=fee, p_confirmed=round(p_ok, 4),
                                      expected_cost_krw=round(cost, 2), label=points[at]))
     if not cands:
         out.missing_info.append("결정 가능한 시각(모든 취소 구간의 권장 처리 시각이 지났다)")

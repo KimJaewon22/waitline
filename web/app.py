@@ -298,7 +298,7 @@ def create_app():
         return state(view, receipt)
 
     def ics_response(reservations, filename):
-        body = ics.build_calendar(reservations, buffer_minutes=store_tools._buffer_minutes())
+        body = ics.build_calendar(reservations, buffer_minutes=lambda r: store_tools._buffer_minutes(r.trip_id))
         return Response(body, media_type="text/calendar; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
