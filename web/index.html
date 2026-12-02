@@ -61,6 +61,22 @@
         <button type="button" class="chip" data-query="취소 수수료">취소 수수료</button>
       </div>
       <section id="next-actions" aria-label="다음 행동" hidden></section>
+      <section id="delivery" class="delivery" aria-label="전달 채널" hidden>
+        <h3>전달 채널</h3>
+        <div class="channel">
+          <span class="badge done">구현됨</span><strong>캘린더(.ics)</strong>
+          <p class="subtle">예약 일정과 결정 기한(무료 취소·변경 마감)을 알림과 함께 내려받아 캘린더에 추가합니다.</p>
+          <div class="actions-inline">
+            <a id="ics-one" class="button" href="#" download>이 예약 .ics 내려받기</a>
+            <a id="ics-all" class="button" href="/api/calendar.ics" download>현재 방 전체 .ics</a>
+          </div>
+        </div>
+        <div class="channel planned">
+          <span class="badge plan">계획</span><strong>카카오 알림</strong>
+          <p class="subtle">아직 연동하지 않았습니다. 인터페이스와 목업만 있고 실제 발송은 하지 않습니다.</p>
+          <button type="button" class="button" disabled aria-disabled="true">카카오로 받기 (계획)</button>
+        </div>
+      </section>
       <section id="manage" hidden>
         <h3>예약 처리</h3>
         <p id="action-access" class="subtle" hidden></p>

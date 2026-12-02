@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from contracts import seed
@@ -18,6 +18,8 @@ from contracts.execution_log import ExecutionRecord
 from contracts.tool_specs import MockEventIn
 from mcp_server.chat import tools as chat_tools
 from mcp_server.chat.service import demo
+from mcp_server.delivery import adapters, ics
+from contracts.models import Reservation
 from mcp_server.server import build_server
 from mcp_server.store import tools as store_tools
 from . import conversation, drafts, materials, next_actions
@@ -167,7 +169,7 @@ def create_app():
                 "logs": raw["logs"], "notice": notice, "test_mode": controls,
                 "pending": [r for r in rows if r["location"]["kind"] == "unassigned"],
                 "agent_connected": bool(os.getenv("BE_AGENT_URL")),
-                "store_mode": demo.store_mode}
+                "store_mode": demo.store_mode, "delivery_channels": adapters.channels()}
 
     @app.get("/")
     def home():
@@ -294,6 +296,28 @@ def create_app():
         if view.get("_draft") is draft:
             view.pop("_draft", None)
         return state(view, receipt)
+
+    def ics_response(reservations, filename):
+        body = ics.build_calendar(reservations, buffer_minutes=store_tools._buffer_minutes())
+        return Response(body, media_type="text/calendar; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @app.get("/api/calendar/{reservation_id}.ics")
+    def calendar_one(request: Request, reservation_id: str):
+        view = request.state.view
+        # 화면과 같은 권한 검사: 볼 수 없는 예약은 존재 여부도 알리지 않고 403.
+        reservation = demo._reservation(view["actor_id"], view["room_id"], reservation_id, personal_overview=True)
+        return ics_response([reservation], f"{reservation.id}.ics")
+
+    @app.get("/api/calendar.ics")
+    def calendar_all(request: Request):
+        view = request.state.view
+        rows = demo.state(view["actor_id"], view["room_id"])["reservations"]
+        return ics_response([Reservation.model_validate(r) for r in rows], "reservations.ics")
+
+    @app.get("/api/delivery-channels")
+    def delivery_channels():
+        return {"channels": adapters.channels()}
 
     @app.get("/api/fixtures")
     def fixtures():

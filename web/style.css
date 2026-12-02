@@ -150,3 +150,11 @@ summary { cursor: pointer; font-weight: 660; }
   .action-list { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .tool-row { align-items: stretch; }
 }
+.delivery { padding: 12px 0 4px; }
+.channel { border: 1px solid #cfdfce; border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: #fff; }
+.channel.planned { background: #f4f4f1; border-style: dashed; }
+.channel p { margin: 4px 0 8px; font-size: .8rem; }
+.channel a.button { display: inline-block; text-decoration: none; color: inherit; }
+.badge { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 10px; font-size: .74rem; font-weight: 700; }
+.badge.done { background: #dcefdc; color: #1d5a33; border: 1px solid #a8cfae; }
+.badge.plan { background: #f1e8d0; color: #7a5a14; border: 1px solid #dcc98f; }

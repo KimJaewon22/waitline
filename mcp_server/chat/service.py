@@ -148,7 +148,22 @@ class DemoState:
                     text = f"답변이 아직 없습니다. 처리 권장 {fmt(recommended)}, 실제 마감 {fmt(deadline)}입니다."
                 else:
                     text = "답변이 아직 없습니다. 예약 조건을 확인해 주세요."
-                sent = self.notify(members[0], room, None, "wait_unanswered",
+                card_type, recipient = "wait_unanswered", None
+                stage = content.get("stage", 1)
+                who = USERS[content["target_user_id"]].name if content.get("target_user_id") in USERS else "참석자"
+                if stage == 2:
+                    card_type = content["card_type"]
+                    text = (f"[2차 독촉] {who}님의 응답이 아직 없습니다. 처리 권장 {fmt(recommended)}이 되었고 "
+                            f"실제 무료 취소 마감은 {fmt(deadline)}입니다. 서둘러 답해 주세요.")
+                elif stage == 3:
+                    card_type, recipient = content["card_type"], content["organizer_id"]
+                    names = ", ".join(USERS[u].name for u in content.get("pending_user_ids", []) if u in USERS) or who
+                    text = (f"[주최자 안내] 무료 취소 마감 {fmt(deadline)}까지 응답하지 않은 사람: {names}. "
+                            "자동으로 불참 처리하거나 취소하지 않았습니다. 직접 확인하고 결정해 주세요.")
+                    fee, until = content.get("current_fee_krw"), content.get("current_deadline_at")
+                    if fee is not None and until:
+                        text += f" 지금 취소하면 수수료 {fee:,}원입니다 ({fmt(until)}까지)."
+                sent = self.notify(members[0], room, recipient, card_type,
                                    ready["reservation_id"], {**content, "text": text, "sender": "assistant"},
                                    ready["dedupe_key"], tool="send_message")
                 if sent.ok and sent.delivered:

@@ -524,6 +524,13 @@ def run_due_wait_tasks(args: RunDueIn) -> WaitTaskOut:
     return WaitTaskOut(tasks=changed, record=_record("run_due_wait_tasks", args.actor_id, True))
 
 
+def pending_user_ids(conn, reservation) -> list[str]:
+    """아직 응답하지 않은(미정) 참석자 id. 여행에 연결되지 않은 예약은 빈 목록."""
+    rows = conn.execute("SELECT payload FROM attendances WHERE trip_id=?", (reservation.trip_id,)).fetchall()
+    return sorted(a.user_id for a in (Attendance.model_validate_json(r[0]) for r in rows)
+                  if a.status == AttendanceStatus.PENDING)
+
+
 def pending_notifications():
     """Backend-only chat handoff. These rows have not been sent."""
     with db.connect() as conn:
@@ -555,6 +562,17 @@ def prepare_notification_delivery(key: str):
             return None
         content = _deadline_content(reservation, clock.now())
         content["target_user_id"] = task.target_user_id
+        queued = json.loads(row["payload"])
+        stage = queued.get("stage", 1)
+        if stage == 2 and content["status"] != "awaiting_reply":
+            # 강조 재알림은 마감 전에만 의미가 있다. 늦은 전달은 보내지 않고 접는다.
+            conn.execute("UPDATE notification_outbox SET state='cancelled' WHERE dedupe_key=?", (key,))
+            return None
+        if stage > 1:
+            content.update({k: queued[k] for k in ("stage", "card_type", "organizer_id") if k in queued})
+            if stage == 3:
+                content["pending_user_ids"] = pending_user_ids(conn, reservation)
+                content["auto_absent_applied"] = False
         conn.execute("UPDATE notification_outbox SET payload=? WHERE dedupe_key=?",
                      (json.dumps(content, ensure_ascii=False), key))
         return {"dedupe_key": key, "room_id": row["room_id"],
@@ -572,9 +590,11 @@ def acknowledge_notification_delivery(key: str) -> Notification | None:
             return Notification.model_validate_json(existing[0])
         if row["state"] != "pending":
             return None
+        queued = json.loads(row["payload"])
         notification = Notification(id=str(uuid.uuid4()), room_id=row["room_id"],
-                                    card_type="wait_unanswered", reservation_id=row["reservation_id"],
-                                    dedupe_key=key, sent_at=clock.now(), content=json.loads(row["payload"]))
+                                    card_type=queued.get("card_type", "wait_unanswered"),
+                                    reservation_id=row["reservation_id"],
+                                    dedupe_key=key, sent_at=clock.now(), content=queued)
         conn.execute("INSERT INTO notifications VALUES (?,?,?)",
                      (notification.id, notification.model_dump_json(), key))
         conn.execute("UPDATE notification_outbox SET state='delivered' WHERE dedupe_key=?", (key,))
@@ -589,7 +609,8 @@ def end_wait_task(args: EndWaitTaskIn) -> WaitTaskOut:
         task = WaitTask.model_validate_json(row[0]) if row else None
         if not task or not _member(conn, args.actor_id, task.room_id) or (args.room_id and args.room_id != task.room_id):
             return _error(WaitTaskOut, "end_wait_task", args.actor_id)
-        changed = task.status == WaitTaskStatus.PENDING or _pending_outbox(conn, task.id)
+        # DONE(1차 알림 후 독촉 진행 중)도 종료할 수 있어야 '더 기다리지 마'가 2·3차 독촉을 멈춘다.
+        changed = task.status in (WaitTaskStatus.PENDING, WaitTaskStatus.DONE) or _pending_outbox(conn, task.id)
         if changed:
             _end_task(conn, task, args.reason)
         return WaitTaskOut(tasks=[task], deduplicated=not changed,

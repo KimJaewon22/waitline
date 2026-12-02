@@ -332,6 +332,8 @@ function renderReservations(rebuild = false) {
   access.textContent = wrongOwner ? "예약 소유자만 처리 이력을 기록할 수 있습니다." :
     differentRoom ? roomLabel(item.location.room_id) + "에서 처리할 수 있습니다." : "";
   byId("go-to-room").hidden = !item || !differentRoom;
+  byId("delivery").hidden = !item;
+  if (item) byId("ics-one").href = "/api/calendar/" + encodeURIComponent(item.id) + ".ics";
   renderHistory();
   renderNextActions();
   setEnabled();
