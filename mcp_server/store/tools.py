@@ -13,11 +13,11 @@ from contracts.models import (ActionKind, Attendance, AttendanceStatus, Location
                               ManagedLocation, Notification, Reservation, Room,
                               WaitTask, WaitTaskStatus)
 from contracts.tool_specs import (
-    ActionIn, ActionOut, AttendanceOut, CheckDuplicateIn, CheckDuplicateOut,
+    ActionIn, ActionOut, AttendanceOut, BufferOut, CheckDuplicateIn, CheckDuplicateOut,
     ConditionOut, CorrectReservationIn, CreateWaitTaskIn, DuplicateStatus,
     EndWaitTaskIn, ErrorCode, ListReservationsIn, ListReservationsOut,
     ListWaitTasksIn, MoveLocationIn, RecordAttendanceIn, ReservationIdIn,
-    ReservationOut, RunDueIn, SaveReservationIn, SetConditionIn, TripIdIn,
+    ReservationOut, RunDueIn, SaveReservationIn, SetBufferIn, SetConditionIn, TripIdIn,
     WaitTaskIdIn, WaitTaskOut,
 )
 
@@ -357,17 +357,67 @@ def get_attendance(args: TripIdIn) -> AttendanceOut:
         return AttendanceOut(attendances=rows, record=_record("get_attendance", args.actor_id, True))
 
 
-def set_condition(args: SetConditionIn) -> ConditionOut:
+def _trip_conditions(conn, trip_id):
     from contracts.models import Condition
+    return [c for c in (Condition.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM conditions"))
+            if c.trip_id == trip_id]
+
+
+def set_condition(args: SetConditionIn) -> ConditionOut:
+    """Trip-level conditions. A min headcount replaces the previous trip value (T13: 2 -> 3 -> 2);
+    a required person is stored once per user. The vendor minimum lives on the reservation and is untouched."""
+    from contracts.models import Condition, ConditionKind
+    params = dict(args.params)
+    if args.kind == ConditionKind.MIN_HEADCOUNT:
+        n = params.get("min_headcount")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            return _error(ConditionOut, "set_condition", args.actor_id, ErrorCode.INVALID_INPUT)
+    elif args.kind == ConditionKind.REQUIRED_PERSON and not params.get("user_id"):
+        return _error(ConditionOut, "set_condition", args.actor_id, ErrorCode.INVALID_INPUT)
     with db.connect() as conn:
         if not _trip_allowed(conn, args.actor_id, args.room_id, args.trip_id):
             return _error(ConditionOut, "set_condition", args.actor_id)
-        item = Condition(id=str(uuid.uuid4()), trip_id=args.trip_id, room_id=args.room_id,
-                         kind=args.kind, params=args.params, created_by=args.actor_id)
-        conn.execute("INSERT INTO conditions VALUES (?,?)", (item.id, item.model_dump_json()))
-        rows = [Condition.model_validate_json(r[0]) for r in conn.execute("SELECT payload FROM conditions")
-                if Condition.model_validate_json(r[0]).trip_id == args.trip_id]
-        return ConditionOut(conditions=rows, record=_record("set_condition", args.actor_id, True))
+        same = []
+        if args.kind == ConditionKind.MIN_HEADCOUNT:
+            same = [c for c in _trip_conditions(conn, args.trip_id) if c.kind == args.kind]
+        elif args.kind == ConditionKind.REQUIRED_PERSON:
+            same = [c for c in _trip_conditions(conn, args.trip_id)
+                    if c.kind == args.kind and c.params.get("user_id") == params["user_id"]]
+        before = [c.model_dump(mode="json") for c in same]
+        if same:  # keep the first row, update it in place, drop stale duplicates
+            item = same[0].model_copy(update={"params": params, "created_by": args.actor_id,
+                                              "room_id": args.room_id or same[0].room_id})
+            conn.execute("UPDATE conditions SET payload=? WHERE id=?", (item.model_dump_json(), item.id))
+            for stale in same[1:]:
+                conn.execute("DELETE FROM conditions WHERE id=?", (stale.id,))
+        else:
+            item = Condition(id=str(uuid.uuid4()), trip_id=args.trip_id, room_id=args.room_id,
+                             kind=args.kind, params=params, created_by=args.actor_id)
+            conn.execute("INSERT INTO conditions VALUES (?,?)", (item.id, item.model_dump_json()))
+        rows = _trip_conditions(conn, args.trip_id)
+        return ConditionOut(conditions=rows, record=_record(
+            "set_condition", args.actor_id, True, before=({"conditions": before} if before else None),
+            after=item.model_dump(mode="json")))
+
+
+def set_buffer_minutes(args: SetBufferIn) -> BufferOut:
+    """Persist the handling buffer. Deadlines stay; only the recommended time moves. Reset restores 30."""
+    with db.connect() as conn:
+        allowed = (_member(conn, args.actor_id, args.room_id) if args.room_id is not None
+                   else conn.execute("SELECT 1 FROM users WHERE id=?", (args.actor_id,)).fetchone() is not None)
+        if not allowed:
+            return _error(BufferOut, "set_buffer_minutes", args.actor_id)
+        row = conn.execute("SELECT value FROM settings WHERE key='buffer_minutes'").fetchone()
+        old = int(row[0]) if row else seed.BUFFER_MINUTES
+        conn.execute("INSERT INTO settings (key, value) VALUES ('buffer_minutes', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(args.buffer_minutes),))
+    from mcp_server.calc.data import InMemoryData, get_data_source
+    source = get_data_source()
+    if isinstance(source, InMemoryData):  # local demo mode keeps the value on the in-memory source
+        source.buffer_minutes = args.buffer_minutes
+    return BufferOut(buffer_minutes=args.buffer_minutes, record=_record(
+        "set_buffer_minutes", args.actor_id, True, before={"buffer_minutes": old},
+        after={"buffer_minutes": args.buffer_minutes}))
 
 
 def get_conditions(args: TripIdIn) -> ConditionOut:
@@ -616,5 +666,5 @@ def retry_wait_task(args: WaitTaskIdIn) -> WaitTaskOut:
 HANDLERS = {name: globals()[name] for name in (
     "check_duplicate", "save_reservation", "correct_reservation", "get_reservation",
     "list_reservations", "move_reservation", "record_reservation_action",
-    "record_attendance", "get_attendance", "set_condition", "get_conditions",
+    "record_attendance", "get_attendance", "set_condition", "get_conditions", "set_buffer_minutes",
     "create_wait_task", "list_wait_tasks", "run_due_wait_tasks", "end_wait_task", "retry_wait_task")}
