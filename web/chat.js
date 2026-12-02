@@ -157,7 +157,10 @@ function renderRooms() {
   const nav = byId("rooms");
   nav.replaceChildren();
   for (const room of [{id:null, name:"개인 채팅"}, ...state.rooms]) {
-    const btn = el("button", room.name);
+    const btn = el("button");
+    const avatar = el("span", Array.from(room.name)[0], "avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    btn.append(avatar, el("span", room.name));
     btn.type = "button";
     btn.setAttribute("aria-current", String(room.id === state.room_id));
     btn.addEventListener("click", () => {
@@ -168,7 +171,7 @@ function renderRooms() {
   byId("room-title").textContent = roomLabel(state.room_id);
 }
 
-function card(reservation) {
+function card(reservation, compact = false) {
   const item = el("article", undefined, "card");
   item.append(el("small", (reservation.id || "") + " · " + locationLabel(reservation.location), "ref"),
               el("h3", reservation.name));
@@ -177,10 +180,23 @@ function card(reservation) {
   const dates = formatTime(reservation.use_date, dayFmt) +
     (reservation.use_end_date ? " ~ " + formatTime(reservation.use_end_date, dayFmt) : "");
   row("이용일", dates);
-  row("예약 인원", reservation.party_size == null ? "미등록" : numberFmt.format(reservation.party_size) + "명");
-  row("결제 금액", reservation.amount_krw == null ? "미등록" : numberFmt.format(reservation.amount_krw) + "원");
+  // 대화 속 카드는 비어 있는 항목을 한 줄로 묶는다. 전체 항목은 오른쪽 상세에서 본다.
+  const missing = [];
+  if (!compact || reservation.party_size != null) row("예약 인원", reservation.party_size == null ? "미등록" : numberFmt.format(reservation.party_size) + "명");
+  else missing.push("인원");
+  if (!compact || reservation.amount_krw != null) row("결제 금액", reservation.amount_krw == null ? "미등록" : numberFmt.format(reservation.amount_krw) + "원");
+  else missing.push("금액");
+  if (missing.length) {
+    row("미등록", missing.join(" · "));
+    data.lastChild.className = "unset";
+    data.lastChild.previousSibling.className = "unset";
+  }
   const cutoff = (reservation.policy?.cancel || []).find(tier => tier.is_free ?? (tier.fee_krw === 0 || tier.fee_percent === 0))?.deadline || reservation.free_cancel_before;
-  if (cutoff) row("무료 취소", formatTime(cutoff) + " 전까지");
+  if (cutoff) {
+    row("무료 취소", formatTime(cutoff) + " 전까지");
+    data.lastChild.className = "deadline";
+    data.lastChild.previousSibling.className = "deadline";
+  }
   if (reservation.min_participants) row("최소 참여", reservation.min_participants + "명");
   if (reservation.arrival_deadline) row("도착 마감", formatTime(reservation.arrival_deadline));
   item.append(data);
@@ -205,10 +221,11 @@ function renderMessage(msg) {
     author = msg.kind === "notice" ? "알림" : "예약 도우미";
     if (msg.source) author += " · " + msg.source;
   }
+  node.dataset.author = author;
   node.append(el("p", author, "message-author"));
   if (msg.text) node.append(el("p", msg.text, "bubble"));
   if (msg.card?.use_date && msg.card.name) {
-    node.append(card(msg.card));
+    node.append(card(msg.card, true));
   } else if (!userMessage && msg.card_type && msg.card_type !== "message" && msg.payload) {
     if (msg.payload.message && msg.payload.message !== msg.text && typeof msg.payload.message === "string") {
       node.append(el("p", msg.payload.message, "bubble"));
@@ -250,6 +267,13 @@ function renderMessages(previous, roomChanged) {
   } else {
     const from = canAppend ? before.length : 0;
     for (const msg of state.messages.slice(from)) log.append(renderMessage(msg));
+    // 같은 사람이 이어서 보낸 메시지는 이름 줄을 시각적으로 생략한다.
+    const nodes = Array.from(log.children);
+    for (let i = Math.max(from, 1); i < nodes.length; i++) {
+      const prev = nodes[i - 1], cur = nodes[i];
+      cur.classList.toggle("cont", !!cur.dataset.author && prev.dataset.author === cur.dataset.author &&
+        prev.classList.contains("mine") === cur.classList.contains("mine"));
+    }
   }
   if (roomChanged || wantedScroll || nearBottom) log.scrollTop = log.scrollHeight;
 }
