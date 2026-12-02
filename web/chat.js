@@ -179,7 +179,7 @@ function card(reservation) {
   row("이용일", dates);
   row("예약 인원", reservation.party_size == null ? "미등록" : numberFmt.format(reservation.party_size) + "명");
   row("결제 금액", reservation.amount_krw == null ? "미등록" : numberFmt.format(reservation.amount_krw) + "원");
-  const cutoff = (reservation.policy?.cancel || []).find(tier => tier.fee_krw === 0)?.deadline || reservation.free_cancel_before;
+  const cutoff = (reservation.policy?.cancel || []).find(tier => tier.is_free ?? (tier.fee_krw === 0 || tier.fee_percent === 0))?.deadline || reservation.free_cancel_before;
   if (cutoff) row("무료 취소", formatTime(cutoff) + " 전까지");
   if (reservation.min_participants) row("최소 참여", reservation.min_participants + "명");
   if (reservation.arrival_deadline) row("도착 마감", formatTime(reservation.arrival_deadline));

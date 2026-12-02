@@ -24,6 +24,15 @@ def run(name: str, room_id=None, actor="u_user"):
     return extract_reservation(ExtractIn(actor_id=actor, room_id=room_id, file_path=str(SAMPLES / name)))
 
 
+def test_unreadable_add_person_rule_is_unconfirmed_not_impossible():
+    """인원 추가 요금을 읽지 못하면 add_person=None 이지만 '불가'가 아니라 '미확인'(add_person_registered=False)."""
+    d = run("r01_add_fee_unreadable.txt").reservation_draft
+    assert d.policy.add_person is None and d.policy.add_person_registered is False
+    assert d.policy.registered is True  # 취소 규정은 읽었다
+    ok = run("r01_stay.txt").reservation_draft
+    assert ok.policy.add_person_registered is True and ok.policy.add_person is not None
+
+
 def tiers(draft):
     return [(t.deadline, t.fee_krw) for t in draft.policy.cancel]
 
