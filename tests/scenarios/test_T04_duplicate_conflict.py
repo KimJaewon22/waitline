@@ -6,11 +6,7 @@
 [기대 결과·통과 기준]
 동일 자료는 예약을 중복 생성하지 않는다. 금액 충돌에 근거가 부족하면 임의로 덮어쓰지 않고 확인을 요청한다.
 
-(출처: docs/scenario.md. 구현 전이므로 skip.)
+(출처: docs/scenario.md. 실행 코드: tests/scenarios/extract_cases.py)
 """
-import pytest
-
-
-@pytest.mark.skip(reason="미구현: T04 중복·충돌 처리")
-def test_T04_duplicate_conflict():
-    raise NotImplementedError
+from tests.scenarios.extract_cases import extract_env  # noqa: F401 (pytest fixture)
+from tests.scenarios.extract_cases import case_T04 as test_T04_duplicate_conflict  # noqa: F401
