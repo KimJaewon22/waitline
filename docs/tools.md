@@ -26,6 +26,7 @@
 | `calc_cost` | 결정 계산 | CostIn: reservation_id, at?, operation? | CostOut: fee_krw, refund_krw, per_person_krw | 팀장 | T14, T15 |
 | `compare_options` | 결정 계산 | CompareOptionsIn: reservation_id, options | CompareOptionsOut: results | 팀장 | T14 |
 | `calc_impact` | 결정 계산 | ReservationIdIn: reservation_id | ImpactOut: conditions_met, headcount_yes, headcount_pending, affected_reservation_ids, recommendation | 팀장 | T11, T12, T13, T18 |
+| `recommend_decision_time` | 결정 계산 | DecisionTimeIn: reservation_id, late_prob?, decline_prob?, late_delay_minutes?, unnecessary_cancel_loss_krw? | DecisionTimeOut: recommended_at, expected_cost_krw, candidates, assumptions, missing_info, reasoning | 팀장 | T12, T15 |
 | `calc_travel_feasibility` | 결정 계산 | TravelFeasibilityIn: reservation_id, origin, arrival_at | TravelFeasibilityOut: expected_arrival, arrival_deadline, margin_minutes, feasible, missing_info, travel_source | 팀장 | T23, T24 |
 | `create_wait_task` | 대기 작업 | CreateWaitTaskIn: reservation_id, target_user_id?, check_at, last_wait_at?, dedupe_key? | WaitTaskOut: tasks | 팀원2 | T19, T20, T21 |
 | `list_wait_tasks` | 대기 작업 | ListWaitTasksIn: reservation_id? | WaitTaskOut: tasks | 팀원2 | T19, T22 |
