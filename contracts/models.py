@@ -91,7 +91,8 @@ class Reservation(KstModel):
     owner_id: str
     use_date: date  # 이용 시작일
     use_end_date: Optional[date] = None  # 숙박 등 기간 예약의 종료일
-    use_time: Optional[time] = None  # 체험·식당 시각
+    use_time: Optional[time] = None  # 체험·식당 시각 (숙박은 체크인 시각)
+    use_end_time: Optional[time] = None  # 이용 종료 시각 (숙박은 체크아웃 시각). None=자료에 없음
     party_size: Optional[int] = Field(default=None, ge=1)  # 업체에 등록된 인원 (None=자료에 없음)
     amount_krw: Optional[int] = Field(default=None, ge=0)  # None=자료에 없음
     min_participants: Optional[int] = Field(default=None, ge=1)  # 실제 참여 최소 인원
