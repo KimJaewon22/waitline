@@ -37,6 +37,7 @@ from .vision import install_from_env
 # 환경 변수(EXTRACT_VISION_PROVIDER·EXTRACT_VISION_MODEL·LLM_API_KEY)가 갖춰졌을 때만 이미지 판독기를 연결한다
 install_from_env()
 
+TIER_SOURCE_REF = "confirmation"  # 구간 출처의 고정 ref
 UNNAMED = "이름 미확인 예약"  # 예약명은 필수 필드라 비울 수 없다. missing_fields 에 'name' 이 함께 남는다.
 FIELD_ORDER = ["name", "use_date", "party_size", "amount_krw", "policy.cancel",
                "policy.add_person", "policy.add_person.guaranteed_until",
@@ -115,7 +116,13 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
         return _fail(tool, args, ErrorCode.MISSING_INFO,
                      "이용일을 확인할 수 없어 예약 초안을 만들지 못했습니다. 이용일을 알려 주세요.", missing)
 
-    cancel = [FeeTier(**t) for t in p.values["cancel"]]
+    # 구간별 출처(결정 3): note 가 구간을 읽은 원문 줄이다. 쪽 번호는 판독기가 줄별로 주지 않아 None 으로 둔다.
+    # FeeTier 는 중복 판정·같은 내용 비교에 쓰이므로 kind 는 PDF/TEXT 둘뿐이고 ref 는 고정값이다.
+    # 파일 경로·글 해시 같은 원본 식별은 예약 전체 출처(Reservation.source)가 맡는다.
+    tier_kind = SourceKind.PDF if doc.kind == SourceKind.PDF else SourceKind.TEXT
+    cancel = [FeeTier(**({**t, "source": Source(kind=tier_kind, ref=TIER_SOURCE_REF, evidence=t["note"])}
+                         if t.get("note") else t))
+              for t in p.values["cancel"]]
     add = p.values.get("add_person")
     complete = p.values["policy_complete"] and not any(m.startswith("policy.cancel") for m in missing)
     # 인원 추가 규정이 있는 것 같은데 읽지 못했으면(missing) '불가'가 아니라 '미확인'으로 둔다
