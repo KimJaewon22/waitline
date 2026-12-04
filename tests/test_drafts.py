@@ -161,3 +161,10 @@ def test_move_personal_to_room_with_several_trips_asks_which(env):
     assert not r.ok and r.error_code == ErrorCode.MISSING_INFO
     kept = tools.get_reservation(ReservationIdIn(actor_id=U, reservation_id=saved.reservation.id)).reservation
     assert kept.location.kind == LocationKind.PERSONAL
+    # 사용자가 여행을 고르면 그 여행으로 이동한다. 방에 없는 여행은 거절한다.
+    bad = tools.move_reservation(MoveLocationIn(actor_id=U, reservation_id=saved.reservation.id,
+                                                to_room_id="G01", trip_id="TRIP_NOPE"))
+    assert not bad.ok and bad.error_code == ErrorCode.INVALID_INPUT
+    ok = tools.move_reservation(MoveLocationIn(actor_id=U, reservation_id=saved.reservation.id,
+                                               to_room_id="G01", trip_id="TRIP_OTHER"))
+    assert ok.ok and ok.reservation.trip_id == "TRIP_OTHER"

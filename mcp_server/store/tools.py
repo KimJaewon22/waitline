@@ -266,6 +266,10 @@ def move_reservation(args: MoveLocationIn) -> ReservationOut:
                 room_trips = sorted({r.trip_id for r in (Reservation.model_validate_json(x[0]) for x in
                                                          conn.execute("SELECT payload FROM reservations").fetchall())
                                      if r.location.room_id == args.to_room_id and r.trip_id})
+                if args.trip_id is not None:
+                    if args.trip_id not in room_trips:
+                        return _error(ReservationOut, "move_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
+                    room_trips = [args.trip_id]
                 if len(room_trips) > 1:
                     msg = "이 방에는 여행이 여러 개입니다. 어느 여행(" + ", ".join(room_trips) + ")에 넣을지 알려 주세요."
                     return ReservationOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO,

@@ -12,11 +12,11 @@
 | `extract_reservation` | 자료 분석 | ExtractIn: file_path?, text?, text_origin?, conversation_id? | ExtractOut: reservation_draft, missing_fields, draft_id, needs_confirmation | 팀원1 | T01, T02, T03, T04, T17 |
 | `parse_event` | 자료 분석 | ParseEventIn: event_id, payload | ExtractOut: reservation_draft, missing_fields, draft_id, needs_confirmation | 팀원1 | T05, T06, T17 |
 | `check_duplicate` | 예약 관리 | CheckDuplicateIn: reservation | CheckDuplicateOut: status, existing_reservation_id, conflicting_fields | 팀원2 | T04, T06, T17 |
-| `save_reservation` | 예약 관리 | SaveReservationIn: reservation?, draft_id?, expected_version? | ReservationOut: reservation | 팀원2 | T01, T02, T04, T06, T17, T27 |
-| `correct_reservation` | 예약 관리 | CorrectReservationIn: reservation_id, changes, source, expected_version? | ReservationOut: reservation | 팀원2 | T03, T04, T16 |
-| `get_reservation` | 예약 관리 | ReservationIdIn: reservation_id | ReservationOut: reservation | 팀원2 | T01, T09, T10, T26 |
+| `save_reservation` | 예약 관리 | SaveReservationIn: reservation?, draft_id?, expected_version? | ReservationOut: reservation, message | 팀원2 | T01, T02, T04, T06, T17, T27 |
+| `correct_reservation` | 예약 관리 | CorrectReservationIn: reservation_id, changes, source, expected_version? | ReservationOut: reservation, message | 팀원2 | T03, T04, T16 |
+| `get_reservation` | 예약 관리 | ReservationIdIn: reservation_id | ReservationOut: reservation, message | 팀원2 | T01, T09, T10, T26 |
 | `list_reservations` | 예약 관리 | ListReservationsIn: trip_id? | ListReservationsOut: reservations | 팀원2 | T08, T09, T10, T26 |
-| `move_reservation` | 예약 관리 | MoveLocationIn: reservation_id, to_room_id? | ReservationOut: reservation | 팀원2 | T05, T06, T07, T26, T27 |
+| `move_reservation` | 예약 관리 | MoveLocationIn: reservation_id, to_room_id?, trip_id? | ReservationOut: reservation, message | 팀원2 | T05, T06, T07, T26, T27 |
 | `record_reservation_action` | 예약 관리 | ActionIn: reservation_id, kind, evidence?, note?, dedupe_key? | ActionOut: action, management_page_url | 팀원2 | T25 |
 | `record_attendance` | 참석·조건 | RecordAttendanceIn: trip_id, user_id, status, expected_reply_at? | AttendanceOut: attendances | 팀원2 | T11, T12, T20 |
 | `get_attendance` | 참석·조건 | TripIdIn: trip_id | AttendanceOut: attendances | 팀원2 | T11, T12, T13, T20 |
@@ -34,7 +34,7 @@
 | `run_due_wait_tasks` | 대기 작업 | RunDueIn: (공통만) | WaitTaskOut: tasks | 팀원2 | T19, T20, T21 |
 | `end_wait_task` | 대기 작업 | EndWaitTaskIn: task_id, reason | WaitTaskOut: tasks | 팀원2 | T20, T22 |
 | `retry_wait_task` | 대기 작업 | WaitTaskIdIn: task_id | WaitTaskOut: tasks | 팀원2 | T21, T27 |
-| `inject_mock_event` | 외부 정보 연결 | MockEventIn: event_id | ReservationOut: reservation | 팀원3 | T05, T06, T17 |
+| `inject_mock_event` | 외부 정보 연결 | MockEventIn: event_id | ReservationOut: reservation, message | 팀원3 | T05, T06, T17 |
 | `lookup_travel_time` | 외부 정보 연결 | TravelTimeIn: origin, destination_reservation_id | TravelTimeOut: travel_minutes, extra_buffer_minutes, source, real_api | 팀원3 | T23, T24 |
 | `send_card` | 채팅 응답 | SendCardIn: user_id?, card_type, reservation_id?, data?, dedupe_key? | ChatOut: delivered, notification | 팀원3 | T05, T07, T12, T13, T14, T21 |
 | `send_message` | 채팅 응답 | SendMessageIn: user_id?, text, reservation_id?, dedupe_key? | ChatOut: delivered, notification | 팀원3 | T05, T19, T21 |
@@ -47,6 +47,6 @@
 | `test_set_clock` | 외부 정보 연결 | TestSetClockIn: at? | TestControlOut: now, actor_id, message, tasks | 팀원3 | T19, T20 |
 | `test_reset` | 외부 정보 연결 | TestResetIn: scenario | TestControlOut: now, actor_id, message, tasks | 팀원3 | T19 |
 | `test_run_due_tasks` | 외부 정보 연결 | Actor: (공통만) | TestControlOut: now, actor_id, message, tasks | 팀원3 | T19, T21 |
-| `test_inject_event` | 외부 정보 연결 | MockEventIn: event_id | ReservationOut: reservation | 팀원3 | T05, T06, T17 |
+| `test_inject_event` | 외부 정보 연결 | MockEventIn: event_id | ReservationOut: reservation, message | 팀원3 | T05, T06, T17 |
 
 입력 필드 뒤 `?` 는 선택값. 모든 입력에는 공통으로 `actor_id`, `room_id?` 가 있다.
