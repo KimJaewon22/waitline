@@ -104,6 +104,27 @@ def test_mask_headers():
     assert masked == {"Cookie": "<가림: 3자>", "X-Api-Key": "<가림: 1자>", "X-Session": "s1"}
 
 
+def test_debug_tool_masks_query_and_nested_metadata(fresh_db):
+    from types import SimpleNamespace
+    from starlette.requests import Request
+
+    request = Request({"type": "http", "method": "POST", "path": "/mcp",
+                       "query_string": b"access_token=fake-query-secret&conversation_id=conversation-a",
+                       "headers": [], "server": ("localhost", 8000), "scheme": "http"})
+    metadata = {"trace": [{"credentials": {"password": "fake-meta-secret"}}],
+                "session_id": "session-a"}
+    context = SimpleNamespace(request_context=SimpleNamespace(
+        request=request, request_id="request-a",
+        meta=SimpleNamespace(model_dump=lambda **kwargs: metadata)))
+    info = debug_tool.collect(context)
+    assert info["query"]["access_token"] == "<가림>"
+    assert info["query"]["conversation_id"] == "conversation-a"
+    assert info["meta"]["trace"][0]["credentials"] == "<가림>"
+    assert info["meta"]["session_id"] == "session-a"
+    assert "fake-query-secret" not in json.dumps(info)
+    assert "fake-meta-secret" not in json.dumps(info)
+
+
 def test_tick_is_serialized(monkeypatch):
     """백그라운드 스레드와 test_set_clock 의 tick 이 겹치지 않는다."""
     seen = []

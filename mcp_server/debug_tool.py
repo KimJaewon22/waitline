@@ -23,6 +23,16 @@ def mask_headers(headers: Dict[str, str]) -> Dict[str, str]:
             for name, value in headers.items()}
 
 
+def mask_metadata(value: Any) -> Any:
+    """Query/meta may contain credentials too, including nested maps and lists."""
+    if isinstance(value, dict):
+        return {name: ("<가림>" if _SENSITIVE.search(str(name)) else mask_metadata(item))
+                for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [mask_metadata(item) for item in value]
+    return value
+
+
 def collect(ctx: Any, note: str = "") -> Dict[str, Any]:
     """Context 에서 확인할 수 있는 요청 정보를 모은다 (HTTP 가 아니면 headers 는 빈 값)."""
     rc = getattr(ctx, "request_context", None) if ctx is not None else None
@@ -36,12 +46,12 @@ def collect(ctx: Any, note: str = "") -> Dict[str, Any]:
         "http": request is not None,
         "method": getattr(request, "method", None),
         "path": str(request.url.path) if request is not None and hasattr(request, "url") else None,
-        "query": dict(request.query_params) if request is not None and hasattr(request, "query_params") else {},
+        "query": mask_metadata(dict(request.query_params)) if request is not None and hasattr(request, "query_params") else {},
         "client_host": getattr(client, "host", None),
         "headers": mask_headers(headers),
         "mcp_session_id": headers.get("mcp-session-id"),
         "request_id": str(getattr(rc, "request_id", "")) if rc is not None else None,
-        "meta": meta.model_dump(mode="json", exclude_none=True) if meta is not None and hasattr(meta, "model_dump") else None,
+        "meta": mask_metadata(meta.model_dump(mode="json", exclude_none=True)) if meta is not None and hasattr(meta, "model_dump") else None,
     }
 
 

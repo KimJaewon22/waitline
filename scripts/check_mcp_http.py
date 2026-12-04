@@ -51,7 +51,7 @@ class Report:
         print(f"[{mark}] {name}" + (f" - {detail}" if detail else ""))
 
 
-async def run(base: str, host_check: bool) -> int:
+async def run(base: str, host_check: bool, expect_debug: str = "either") -> int:
     base = base.rstrip("/")
     mcp_url = base if base.endswith("/mcp") else base + "/mcp"
     root = mcp_url[: -len("/mcp")]
@@ -71,13 +71,22 @@ async def run(base: str, host_check: bool) -> int:
                 "Host": "builder-check.example.com", "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream"},
                 content=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
-            rep.check("다른 Host 헤더 허용(B-1)", r.status_code not in (403, 421), f"HTTP {r.status_code}")
+            try:
+                host_tools = r.json().get("result", {}).get("tools")
+            except (ValueError, AttributeError):
+                host_tools = None
+            rep.check("다른 Host 헤더 허용(B-1)", r.status_code == 200 and bool(host_tools),
+                      f"HTTP {r.status_code}")
 
     async with streamablehttp_client(mcp_url) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            rep.check("tools/list", bool(tools), f"{len(tools)}개: {', '.join(sorted(tools))}")
+            required = {"get_context", "list_reservations", "calc_last_wait"}
+            rep.check("tools/list", required <= tools, f"{len(tools)}개: {', '.join(sorted(tools))}")
+            if expect_debug != "either":
+                rep.check("R1 진단 도구 노출 상태", (EXPECTED_DEBUG_ABSENT_AFTER_R1 in tools) == (expect_debug == "present"),
+                          f"expected={expect_debug}")
 
             async def call(name: str, args: dict) -> Any:
                 return _payload(await session.call_tool(name, {"args": {"actor_id": ACTOR, **args}}))
@@ -89,9 +98,12 @@ async def run(base: str, host_check: bool) -> int:
 
             first = await call("list_reservations", {})
             ids = [r["id"] for r in first.get("reservations", [])] if isinstance(first, dict) else []
-            rep.check("list_reservations(시드)", bool(ids), f"{len(ids)}건 {ids}")
+            rep.check("list_reservations(시드)", isinstance(first, dict) and first.get("ok") is True and bool(ids),
+                      f"{len(ids)}건 {ids}")
             second = await call("list_reservations", {})
-            rep.check("같은 입력 2회 결과 일치", first == second)
+            # ExecutionRecord.at changes with the real clock; compare the reservation data.
+            rep.check("같은 입력 2회 예약 결과 일치", isinstance(first, dict) and isinstance(second, dict)
+                      and second.get("ok") is True and first.get("reservations") == second.get("reservations"))
 
             last = await call("calc_last_wait", {"reservation_id": "R02"})
             rep.check("calc_last_wait(R02)", isinstance(last, dict) and last.get("ok") is True,
@@ -117,8 +129,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("url", nargs="?", default="http://localhost:8000")
     parser.add_argument("--host-check", action="store_true", help="다른 Host 헤더로 tools/list 를 보내 본다")
+    parser.add_argument("--expect-debug", choices=("present", "absent", "either"), default="either",
+                        help="R1=present, R2/R3=absent. 노출 상태가 다르면 실패")
     args = parser.parse_args()
-    sys.exit(asyncio.run(run(args.url, args.host_check)))
+    sys.exit(asyncio.run(run(args.url, args.host_check, args.expect_debug)))
 
 
 if __name__ == "__main__":
