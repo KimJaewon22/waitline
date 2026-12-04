@@ -12,6 +12,7 @@ from contracts.tool_specs import TOOL_SPECS
 from .calc.tools import HANDLERS as CALC
 from .chat.tools import HANDLERS as CHAT
 from .extract.tools import HANDLERS as EXTRACT
+from .pending import placeholders
 from .store.tools import HANDLERS as STORE
 
 
@@ -22,6 +23,7 @@ def all_handlers() -> Dict[str, Callable]:
         if dup:
             raise RuntimeError(f"도구 이름 중복: {dup}")
         handlers.update(part)
+    handlers.update(placeholders(handlers))  # 구현 전인 새 도구는 "준비 중" 응답
     missing = {t.name for t in TOOL_SPECS} - handlers.keys()
     if missing:
         raise RuntimeError(f"핸들러 없는 도구: {missing}")
@@ -42,6 +44,8 @@ def build_server(*, use_store: bool = True):
     mcp = FastMCP("reservation-wait-agent")
     handlers = all_handlers()
     for spec in TOOL_SPECS:
+        if not spec.exposed:  # 내부용·숨김 도구는 빌더에 노출하지 않는다
+            continue
         fn = handlers[spec.name]
 
         def make(fn=fn, spec=spec):

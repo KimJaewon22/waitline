@@ -50,6 +50,9 @@ class SourceKind(str, Enum):
     PDF = "pdf"
     EVENT = "event"
     MANUAL = "manual"
+    TEXT = "text"  # 사용자가 채팅에 붙여 넣은 확인서 글
+    USER_ANSWER = "user_answer"  # 누락 항목에 대한 사용자 답변 (예: 무료 취소 기한)
+    MODEL_TRANSCRIPTION = "model_transcription"  # 빌더 모델이 이미지에서 옮긴 글. 사용자 확인 전에는 확정값이 아니다
 
 
 class Source(KstModel):
@@ -70,6 +73,7 @@ class FeeTier(KstModel):
     fee_krw: Optional[int] = Field(default=None, ge=0)  # 정액 수수료
     fee_percent: Optional[float] = Field(default=None, ge=0, le=100)  # 예약 금액 대비 %
     note: str = ""
+    source: Optional[Source] = None  # 이 구간의 기한·수수료 근거 (확인서 발췌 또는 사용자 답변)
 
     @model_validator(mode="after")
     def _exactly_one_fee(self) -> "FeeTier":
@@ -92,6 +96,11 @@ class FeeTier(KstModel):
             return None
         # float 곱은 1원 오차가 날 수 있어(50,000 x 0.29% = 144.99..) Decimal 로 계산한다
         return int(Decimal(amount_krw) * Decimal(str(self.fee_percent)) / 100)
+
+
+class ReducePersonRule(KstModel):
+    """인원 감소 규정: 감소 기한별 수수료. tiers 의 deadline 까지 감소를 요청하면 그 구간의 수수료가 든다."""
+    tiers: List[FeeTier] = []
 
 
 class AddPersonRule(KstModel):
@@ -117,6 +126,9 @@ class Policy(KstModel):
     cancel: List[FeeTier] = []
     change: List[FeeTier] = []
     add_person: Optional[AddPersonRule] = None
+    # 인원 감소 규정을 읽었는지. False 면 '규정 미확인'이며 '감소 불가'가 아니다 (add_person_registered 와 같은 뜻).
+    reduce_person_registered: bool = True
+    reduce_person: Optional[ReducePersonRule] = None
 
 
 class Reservation(KstModel):
