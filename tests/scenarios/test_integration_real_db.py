@@ -305,8 +305,10 @@ def test_T15_buffer_per_trip_through_tool(team):
 
 def test_T16_uncertain_conditions_on_real_db(team):
     # 인원 추가 조건을 '잔여 수량이 있을 때 가능'으로 정정 (저장 도구 사용)
-    policy = get_data_source().get_reservation("R01").policy.model_dump(mode="json")
-    policy["add_person"]["requires_availability"] = True
+    # model_copy(update=...) 는 값을 검증하지 않으므로 changes 에는 Policy 모델을 넣는다(dict 는 직렬화 경고).
+    current = get_data_source().get_reservation("R01").policy
+    policy = current.model_copy(update={"add_person": current.add_person.model_copy(
+        update={"requires_availability": True})})
     out = call("correct_reservation", CorrectReservationIn(
         actor_id=seed.USER, reservation_id="R01", changes={"policy": policy},
         source=Source(kind=SourceKind.MANUAL, ref="test", evidence="잔여 수량이 있을 때 가능")))

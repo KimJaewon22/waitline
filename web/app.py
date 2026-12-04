@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import json
 import os
+from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
 from secrets import token_urlsafe
@@ -90,10 +91,11 @@ def create_app():
         if request.url.path.startswith("/mcp"):
             expected = os.getenv("BE_MCP_TOKEN")
             trusted = bool(expected and compare_digest(request.headers.get("authorization", ""), "Bearer " + expected))
+            bound_actor = os.getenv("BUILDER_ACTOR_ID") if trusted else None
             view = sessions.get(request.cookies.get("be_chat_session"))
             if not trusted and view is None:
                 return JSONResponse({"detail": "인증된 세션이 필요합니다."}, status_code=403)
-            if not trusted and request.method == "POST":
+            if (not trusted or bound_actor) and request.method == "POST":
                 try:
                     body = json.loads(await request.body())
                 except (ValueError, UnicodeDecodeError):
@@ -106,7 +108,11 @@ def create_app():
                     args = arguments.get("args") if isinstance(arguments, dict) else None
                     if not isinstance(args, dict):
                         return JSONResponse({"detail": "잘못된 MCP 도구 요청입니다."}, status_code=400)
-                    if args.get("actor_id") != view["actor_id"] or args.get("room_id") != view["room_id"]:
+                    if trusted:
+                        # 토큰 호출이어도 서버가 정한 actor와 다른 actor_id는 거절한다(프롬프트 주입 방지).
+                        if args.get("actor_id") != bound_actor:
+                            return JSONResponse({"detail": "서버가 정한 사용자와 다른 요청입니다."}, status_code=403)
+                    elif args.get("actor_id") != view["actor_id"] or args.get("room_id") != view["room_id"]:
                         return JSONResponse({"detail": "현재 채팅 세션과 다른 요청입니다."}, status_code=403)
             return await call_next(request)
         if not request.url.path.startswith("/api/"):
@@ -242,7 +248,13 @@ def create_app():
     @app.post("/api/chat")
     def chat(request: Request, body: Message):
         view = request.state.view.copy()
-        conversation.respond(view["actor_id"], view["room_id"], body.text, body.reservation_id)
+        draft = request.state.view.get("_draft")
+        key = request.cookies.get("be_chat_session") or ""
+        # 세션과 방 단위로 안정적인 값. 쿠키 자체는 밖으로 내보내지 않는다.
+        conversation_id = "c_" + sha256(f"{key}|{view['room_id'] or ''}".encode()).hexdigest()[:16]
+        conversation.respond(view["actor_id"], view["room_id"], body.text, body.reservation_id,
+                             conversation_id=conversation_id,
+                             draft_id=draft.draft_id if draft and (draft.actor_id, draft.room_id) == (view["actor_id"], view["room_id"]) else None)
         return state(view)
 
     @app.post("/api/request-reply")

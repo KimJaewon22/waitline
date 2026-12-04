@@ -77,9 +77,9 @@ def upload(actor, room, name, data, purpose, rid, test_mode, on_draft=None):
         row = next((r for r in available(actor, room) if r["id"] == sample.split("/")[0]), None)
         if row:
             demo.add_card(actor, room, row, source="동봉 자료 대조 · 기존 테스트 예약")
-        msg = "동봉 자료와 일치합니다. 실제 파일 분석·신규 등록은 팀 추출기 및 저장 도구 연결 후 검증합니다."
+        msg = "동봉 자료와 일치합니다. 이 자료는 시연용 기존 예약과 같은 내용이라 새로 등록하지 않았어요."
     else:
-        msg = "추출 담당 도구가 아직 연결되지 않아 이 파일을 분석하거나 저장할 수 없습니다."
+        msg = "이 파일은 지금 분석할 수 없어요. PDF나 텍스트 예약 확인서로 다시 올려 주세요."
     demo.log_result(actor, room, ExecutionRecord(tool="fixture_match", input_summary=sample or "동봉 자료 이외의 파일",
                                                 ok=sample is not None, actor_id=actor, error=None if sample else msg))
     demo.add_text(actor, room, msg, sender="assistant", source="동봉 테스트 자료 대조")
