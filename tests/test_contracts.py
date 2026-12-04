@@ -17,7 +17,7 @@ def test_seed_base_time_is_kst():
 
 
 def test_seed_entities():
-    assert {u.name for u in seed.USERS} == {"사용자", "지수", "민수", "어머니", "동료"}
+    assert {u.name for u in seed.USERS} == {"창현", "지수", "민수", "어머니", "동료"}
     rooms = {r.id: set(r.member_ids) for r in seed.ROOMS}
     assert rooms == {"G01": {"u_user", "u_jisu", "u_minsu"},
                      "G02": {"u_user", "u_mom"},

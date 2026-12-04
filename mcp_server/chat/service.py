@@ -45,8 +45,9 @@ class DemoState:
         self.lock = RLock()
         self._load_seed()
 
-    def _load_seed(self):
-        self._reservations = {r.id: r.model_copy(deep=True) for r in seed.RESERVATIONS}
+    def _load_seed(self, scenario=None):
+        rows = seed.RESERVATIONS if scenario is None else seed.scenario_reservations(scenario)
+        self._reservations = {r.id: r.model_copy(deep=True) for r in rows}
         self._notifications = {}
         self._actions = {}
         self._management_links = {}
@@ -71,6 +72,47 @@ class DemoState:
                                     input_summary="명시적 테스트 초기화", ok=False, error=message))
                     raise RuntimeError(message) from exc
             self.reset()
+
+    def check_test_actor(self, actor_id, room_id=None):
+        """심사용 테스트 도구의 권한 (T26). 시각·초기화는 전체 상태를 바꾸므로 테스트 방(G01·G02)의
+        구성원만 쓸 수 있고, 방을 지정하면 그 방의 구성원이어야 한다. BE_TEST_CONTROLS=0 이면 모두 막는다."""
+        if os.getenv("BE_TEST_CONTROLS", "1") == "0":
+            raise PermissionError(DENIED)
+        self.validate_room(actor_id, room_id)
+        if not any(actor_id in ROOMS[g].member_ids for g in ("G01", "G02")):
+            raise PermissionError(DENIED)
+
+    def reset_scenario(self, actor_id, scenario, room_id=None):
+        """초기 상태 두 종류 중 하나로 되돌린다. team 모드에서는 DB 가 비어 있어도 시드를 먼저 넣는다."""
+        with self.lock:
+            self.check_test_actor(actor_id, room_id)
+            scenario_rows = seed.scenario_reservations(scenario)  # 알 수 없는 값은 ValueError
+            if self.store_mode == "team":
+                try:
+                    db.reset_to_seed()
+                    self._apply_scenario_to_db(scenario_rows)
+                except Exception as exc:
+                    message = "팀 테스트 DB 초기화에 실패했습니다."
+                    self.log_result(actor_id, room_id, ExecutionRecord(
+                        tool="test_reset", actor_id=actor_id, input_summary=f"초기 상태 {scenario}", ok=False,
+                        error=message))
+                    raise RuntimeError(message) from exc
+            self._load_seed(scenario)
+            clock.set_now(seed.BASE_TIME)
+            return [r.id for r in scenario_rows]
+
+    @staticmethod
+    def _apply_scenario_to_db(rows):
+        """db.reset_to_seed() 가 넣은 기준 5건을 초기 상태에 맞게 더하고 뺀다 (store/db.py 는 건드리지 않는다)."""
+        wanted = {r.id: r for r in rows}
+        with db.connect() as conn:
+            for base in seed.RESERVATIONS:
+                if base.id not in wanted:
+                    conn.execute("DELETE FROM reservations WHERE id=?", (base.id,))
+            for r in rows:
+                if conn.execute("SELECT 1 FROM reservations WHERE id=?", (r.id,)).fetchone() is None:
+                    conn.execute("INSERT INTO reservations (id, payload, dedupe_key) VALUES (?, ?, ?)",
+                                 (r.id, r.model_dump_json(), r.dedupe_key))
 
     def call_store(self, operation, args):
         """Run the actual team contract, exposing failed calls only to the requesting user."""
@@ -108,13 +150,17 @@ class DemoState:
         return [r for r in rows if self._visible(actor, r)
                 and (room == PRIVATE or r.location.room_id == room)]
 
-    def set_clock(self, at: datetime) -> dict:
+    def set_clock(self, at: datetime | None) -> dict:
+        """at=None 이면 실제 시각으로 돌아온다."""
         with self.lock:
-            clock.set_now(at)
+            if at is None:
+                clock.reset()
+            else:
+                clock.set_now(at)
             try:
                 if self.store_mode == "team":
                     # A separately running scheduler process follows the same test time.
-                    db.save_clock_override(clock.now())
+                    db.save_clock_override(clock.now() if at is not None else None)
                 scheduler.tick()
                 ran, message = True, "시각을 변경하고 스케줄러에서 대기 작업을 확인했습니다."
             except NotImplementedError:
@@ -229,7 +275,7 @@ class DemoState:
                 "now": clock.now().isoformat(),
                 "store_mode": self.store_mode,
                 "users": [u.model_dump(mode="json") for u in seed.USERS
-                          if u.id in (seed.USER, seed.JISU, seed.MINSU)],
+                          if u.id in (seed.USER, seed.JISU, seed.MINSU, seed.MOM)],
                 "rooms": [{"id": r.id, "name": r.name} for r in seed.ROOMS if actor_id in r.member_ids],
                 "reservations": [r.model_dump(mode="json") for r in visible],
                 "overview": [r.model_dump(mode="json") for r in viewable],
