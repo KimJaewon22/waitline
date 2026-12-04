@@ -9,14 +9,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Type
 
 from pydantic import BaseModel, Field, model_validator
 
 from .execution_log import ExecutionRecord
 from .models import (ActionKind, ActionRecord, Attendance, AttendanceStatus,
                      Condition, ConditionKind, FeeTier, Notification,
-                     Reservation, Source, WaitTask)
+                     Reservation, Room, Source, User, WaitTask)
 
 
 class Area(str, Enum):
@@ -37,6 +37,7 @@ class ToolSpec(BaseModel):
     output_model: Type[BaseModel]
     owner: str  # extract / store / calc / chat
     tests: List[str] = []  # 관련 T번호
+    exposed: bool = True  # False 면 빌더(MCP tools/list)에 노출하지 않는다. 테스트·내부 호출에는 영향 없음
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -65,6 +66,7 @@ class Actor(BaseModel):
     actor_id 는 항상 필수다. 권한 검사(조회·수정·이동)는 각 도구가 코드로 하며,
     LLM 이나 채팅 문장에 적힌 이름·예약 id 로 권한이 바뀌지 않는다 (T26).
     에이전트 계층은 actor_id 를 웹 세션의 현재 사용자로만 채운다.
+    빌더 배포에서는 웹 세션이 없으므로 서버가 BUILDER_ACTOR_ID 로 덮어쓴다 (임시 결정, R1 진단 후 확정).
     """
     actor_id: str = Field(min_length=1)
     room_id: Optional[str] = None  # 요청이 들어온 채팅방. None 이면 개인 채팅
@@ -72,12 +74,28 @@ class Actor(BaseModel):
 
 # ---------- 자료 분석 (extract) ----------
 class ExtractIn(Actor):
-    file_path: str
+    """확인서 판독 입력. file_path 와 text 중 정확히 하나만 준다.
+
+    text 는 채팅에 붙여 넣은 확인서 글이거나, 빌더 모델이 이미지에서 옮긴 글이다 (text_origin 으로 구분).
+    model_transcription 으로 얻은 기한·금액은 사용자 확인 전에는 저장하지 않는다 (ExtractOut.needs_confirmation).
+    """
+    file_path: Optional[str] = None
+    text: Optional[str] = None
+    text_origin: Literal["user_text", "model_transcription"] = "user_text"
+    conversation_id: Optional[str] = None  # 같은 대화의 초안끼리만 묶기 위한 ID
+
+    @model_validator(mode="after")
+    def _one_input(self) -> "ExtractIn":
+        if (self.file_path is None) == (self.text is None):
+            raise ValueError("file_path 와 text 중 정확히 하나만 보내야 한다")
+        return self
 
 
 class ExtractOut(ToolResult):
     reservation_draft: Optional[Reservation] = None
     missing_fields: List[str] = []
+    draft_id: Optional[str] = None  # 누락이 있어도 초안을 보관하고 ID 를 돌려준다 (4.1(3))
+    needs_confirmation: List[str] = []  # 모델 판독 값 중 사용자 확인이 필요한 항목 (기한·금액)
 
 
 class ParseEventIn(Actor):
@@ -87,8 +105,15 @@ class ParseEventIn(Actor):
 
 # ---------- 예약 관리 (store) ----------
 class SaveReservationIn(Actor):
-    reservation: Reservation  # dedupe_key 가 없으면 코드가 contracts.dedupe 로 계산
+    reservation: Optional[Reservation] = None  # dedupe_key 가 없으면 코드가 contracts.dedupe 로 계산
+    draft_id: Optional[str] = None  # 보관된 초안으로 저장. ready_to_save 가 아니면 MISSING_INFO
     expected_version: Optional[int] = None  # 낙관적 락
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "SaveReservationIn":
+        if (self.reservation is None) == (self.draft_id is None):
+            raise ValueError("reservation 과 draft_id 중 정확히 하나만 보내야 한다")
+        return self
 
 
 class CorrectReservationIn(Actor):
@@ -200,7 +225,7 @@ class LastWaitIn(Actor):
 
 class DecisionDeadline(BaseModel):
     """결정 항목(취소·인원 추가·유지)별 기한. 가장 빠른 기한 하나를 모든 항목에 쓰지 않는다 (T12)."""
-    kind: str  # "cancel" | "add_person" | "keep"
+    kind: str  # "cancel" | "add_person" | "reduce_person" | "keep"
     label: str
     status: str
     deadline_at: Optional[datetime] = None  # 실제 마감
@@ -267,6 +292,7 @@ class OptionKind(str, Enum):
     CANCEL_NOW = "cancel_now"
     CANCEL_AT = "cancel_at"  # at 필요
     KEEP_WITH_HEADCOUNT = "keep_with_headcount"  # headcount 필요
+    REDUCE_HEADCOUNT = "reduce_headcount"  # headcount(줄인 뒤 인원), at 필요
 
 
 class OptionSpec(BaseModel):
@@ -293,11 +319,22 @@ class CompareOptionsOut(ToolResult):
     results: List[OptionResult] = []
 
 
+class ImpactDecision(BaseModel):
+    """같은 여행 예약의 결정 하나. 권장 시각이 빠른 순으로 나열해 '무엇부터 정할지'를 보여 준다 (5.1.3)."""
+    reservation_id: str
+    name: str
+    kind: str  # DecisionDeadline.kind
+    label: str = ""
+    last_wait_at: Optional[datetime] = None
+    deadline_at: Optional[datetime] = None
+
+
 class ImpactOut(ToolResult):
     conditions_met: Optional[bool] = None
     headcount_yes: int = 0
     headcount_pending: int = 0
     affected_reservation_ids: List[str] = []  # 같은 여행의 예약만 (T18)
+    ordered_decisions: List[ImpactDecision] = []  # 권장 시각 순 (권장 시각 없는 결정은 뒤)
     recommendation: str = ""  # 코드가 계산한 권고 (근거 포함)
 
 
@@ -389,18 +426,104 @@ class ChatOut(ToolResult):
     notification: Optional[Notification] = None
 
 
+# ---------- 빌더용 추가: 컨텍스트·초안·심사용 테스트 ----------
+class TripSummary(BaseModel):
+    trip_id: str
+    room_id: Optional[str] = None
+    reservation_ids: List[str] = []
+    reservation_names: List[str] = []
+
+
+class ContextOut(ToolResult):
+    """대화 시작 때 부른다. LLM 은 현재 시각·사용자·방을 스스로 알 수 없다."""
+    now: Optional[datetime] = None
+    is_test_clock: bool = False  # True 면 심사용 테스트 시각
+    actor: Optional[User] = None
+    room: Optional[Room] = None
+    rooms: List[Room] = []  # actor 가 접근 가능한 방
+    trips: List[TripSummary] = []
+
+
+class ListRoomMembersIn(Actor):
+    room_id: str  # Actor.room_id 와 같은 이름. 필수로 다시 선언한다
+    name_query: Optional[str] = None  # "민수" 같은 이름 일부
+
+
+class MembersOut(ToolResult):
+    members: List[User] = []
+
+
+class SearchReservationsIn(Actor):
+    query: str
+
+
+class DraftSummary(BaseModel):
+    draft_id: str
+    name: str
+    missing_fields: List[str] = []
+    created_at: datetime
+
+
+class CompleteDraftIn(Actor):
+    draft_id: str
+    answers: Dict[str, Any]  # 필드명 → 값 (예: {"policy.cancel[0].deadline": "2026-12-10T18:00:00+09:00"})
+    evidence: str  # 사용자 답변 원문. 출처는 SourceKind.USER_ANSWER 로 기록한다
+    confirm_fields: List[str] = []  # 사용자가 확인한 모델 판독 항목
+    conversation_id: Optional[str] = None
+
+
+class DraftIdIn(Actor):
+    draft_id: str
+
+
+class DiscardDraftIn(DraftIdIn):
+    reason: str = ""
+
+
+class ListDraftsIn(Actor):
+    conversation_id: Optional[str] = None
+
+
+class DraftOut(ToolResult):
+    draft_id: Optional[str] = None
+    reservation_draft: Optional[Reservation] = None
+    missing_fields: List[str] = []
+    needs_confirmation: List[str] = []
+    ready_to_save: bool = False  # missing_fields·needs_confirmation 이 모두 비었을 때만 True
+
+
+class DraftListOut(ToolResult):
+    drafts: List[DraftSummary] = []
+
+
+class TestSetClockIn(Actor):
+    at: Optional[datetime] = None  # None 이면 실제 시각으로 되돌린다
+
+
+class TestResetIn(Actor):
+    scenario: Literal["4.1", "5.x"]  # 4.1: R01 없는 4건에서 시작 / 5.x: R01 있는 5건에서 시작
+
+
+class TestControlOut(ToolResult):
+    """[심사용 테스트 기능] 응답. 실제 서비스 기능과 섞이지 않게 message 에 조작 내용을 적는다."""
+    now: Optional[datetime] = None
+    actor_id: Optional[str] = None
+    message: str = ""
+    tasks: List[WaitTask] = []
+
+
 def _t(name: str, area: Area, desc: str, i: Type[BaseModel], o: Type[BaseModel],
-       owner: str, tests: str) -> ToolSpec:
+       owner: str, tests: str, exposed: bool = True) -> ToolSpec:
     return ToolSpec(name=name, area=area, description=desc, input_model=i,
-                    output_model=o, owner=owner, tests=tests.split())
+                    output_model=o, owner=owner, tests=tests.split(), exposed=exposed)
 
 
 TOOL_SPECS: List[ToolSpec] = [
     # 자료 분석
     _t("extract_reservation", Area.EXTRACT, "이미지/PDF/텍스트에서 예약 초안과 근거 추출", ExtractIn, ExtractOut, "extract", "T01 T02 T03 T04 T17"),
-    _t("parse_event", Area.EXTRACT, "예약 이벤트·변경 통지를 예약 초안으로 해석", ParseEventIn, ExtractOut, "extract", "T05 T06 T17"),
+    _t("parse_event", Area.EXTRACT, "예약 이벤트·변경 통지를 예약 초안으로 해석", ParseEventIn, ExtractOut, "extract", "T05 T06 T17", exposed=False),
     # 예약 관리
-    _t("check_duplicate", Area.RESERVATION, "예약 초안의 중복·변경·충돌 판정", CheckDuplicateIn, CheckDuplicateOut, "store", "T04 T06 T17"),
+    _t("check_duplicate", Area.RESERVATION, "예약 초안의 중복·변경·충돌 판정", CheckDuplicateIn, CheckDuplicateOut, "store", "T04 T06 T17", exposed=False),
     _t("save_reservation", Area.RESERVATION, "예약 저장(권한·버전·중복 키 검사)", SaveReservationIn, ReservationOut, "store", "T01 T02 T04 T06 T17 T27"),
     _t("correct_reservation", Area.RESERVATION, "예약 정정(근거 출처 기록)", CorrectReservationIn, ReservationOut, "store", "T03 T04 T16"),
     _t("get_reservation", Area.RESERVATION, "예약 1건 조회(권한 검사)", ReservationIdIn, ReservationOut, "store", "T01 T09 T10 T26"),
@@ -411,7 +534,7 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("record_attendance", Area.ATTENDANCE, "참석 응답·답변 예정 시각 기록", RecordAttendanceIn, AttendanceOut, "store", "T11 T12 T20"),
     _t("get_attendance", Area.ATTENDANCE, "여행별 참석 현황 조회", TripIdIn, AttendanceOut, "store", "T11 T12 T13 T20"),
     _t("set_condition", Area.ATTENDANCE, "여행 진행 조건 설정", SetConditionIn, ConditionOut, "store", "T13"),
-    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, trip_id로 여행별 설정, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15"),
+    _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, trip_id로 여행별 설정, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15", exposed=False),
     _t("get_conditions", Area.ATTENDANCE, "여행별 진행 조건 조회", TripIdIn, ConditionOut, "store", "T12 T13"),
     # 결정 계산
     _t("calc_last_wait", Area.CALC, "결정 항목별 실제 마감·권장 처리 시각 계산", LastWaitIn, LastWaitOut, "calc", "T12 T13 T15 T16 T17"),
@@ -423,15 +546,27 @@ TOOL_SPECS: List[ToolSpec] = [
     # 대기 작업
     _t("create_wait_task", Area.WAIT, "대기 작업 등록(중복 키로 재전달 방지)", CreateWaitTaskIn, WaitTaskOut, "store", "T19 T20 T21"),
     _t("list_wait_tasks", Area.WAIT, "대기 작업 목록", ListWaitTasksIn, WaitTaskOut, "store", "T19 T22"),
-    _t("run_due_wait_tasks", Area.WAIT, "실행 시점 도래 작업 확인·실행(현재 시각·상태 재확인)", RunDueIn, WaitTaskOut, "store", "T19 T20 T21"),
+    _t("run_due_wait_tasks", Area.WAIT, "실행 시점 도래 작업 확인·실행(현재 시각·상태 재확인)", RunDueIn, WaitTaskOut, "store", "T19 T20 T21", exposed=False),
     _t("end_wait_task", Area.WAIT, "대기 작업 종료(이유 기록)", EndWaitTaskIn, WaitTaskOut, "store", "T20 T22"),
-    _t("retry_wait_task", Area.WAIT, "실패한 대기 작업 재시도", WaitTaskIdIn, WaitTaskOut, "store", "T21 T27"),
+    _t("retry_wait_task", Area.WAIT, "실패한 대기 작업 재시도", WaitTaskIdIn, WaitTaskOut, "store", "T21 T27", exposed=False),
     # 외부 정보 연결
-    _t("inject_mock_event", Area.EXTERNAL, "모의 예약 이벤트 수신(연동 시뮬레이션, 분류 대기로 저장)", MockEventIn, ReservationOut, "chat", "T05 T06 T17"),
-    _t("lookup_travel_time", Area.EXTERNAL, "이동 시간 조회(고정 테스트 응답, 지정 경로 한정)", TravelTimeIn, TravelTimeOut, "chat", "T23 T24"),
+    _t("inject_mock_event", Area.EXTERNAL, "모의 예약 이벤트 수신(연동 시뮬레이션, 분류 대기로 저장)", MockEventIn, ReservationOut, "chat", "T05 T06 T17", exposed=False),
+    _t("lookup_travel_time", Area.EXTERNAL, "이동 시간 조회(고정 테스트 응답, 지정 경로 한정)", TravelTimeIn, TravelTimeOut, "chat", "T23 T24", exposed=False),
     # 채팅 응답
     _t("send_card", Area.CHAT, "지정한 방에 카드 전달(중복 키로 재발송 방지)", SendCardIn, ChatOut, "chat", "T05 T07 T12 T13 T14 T21"),
     _t("send_message", Area.CHAT, "지정한 방·사용자에게 질문·알림 전달(중복 키로 재발송 방지)", SendMessageIn, ChatOut, "chat", "T05 T19 T21"),
+    # 빌더용 추가: 컨텍스트·검색·초안
+    _t("get_context", Area.CHAT, "현재 시각·현재 사용자·접근 가능한 방과 여행 목록 조회", Actor, ContextOut, "chat", "T26"),
+    _t("list_room_members", Area.CHAT, "방 구성원 조회(이름으로 사용자 ID 찾기, 방 구성원만 가능)", ListRoomMembersIn, MembersOut, "chat", "T26"),
+    _t("search_reservations", Area.RESERVATION, "예약명으로 접근 가능한 예약 검색(같은 이름은 날짜·업체로 구분)", SearchReservationsIn, ListReservationsOut, "store", "T10 T26"),
+    _t("complete_draft", Area.RESERVATION, "누락 항목이 있는 초안을 사용자 답변으로 보완(출처: 사용자 답변)", CompleteDraftIn, DraftOut, "store", "T03"),
+    _t("list_drafts", Area.RESERVATION, "보관 중인 예약 초안 목록", ListDraftsIn, DraftListOut, "store", "T03"),
+    _t("discard_draft", Area.RESERVATION, "보관 중인 예약 초안 폐기", DiscardDraftIn, DraftOut, "store", "T03"),
+    # 심사용 테스트 도구 (설명 첫머리에 [심사용 테스트 기능] 표기)
+    _t("test_set_clock", Area.EXTERNAL, "[심사용 테스트 기능] 테스트 시각 변경(없으면 실제 시각으로 복귀) 후 대기 작업 확인", TestSetClockIn, TestControlOut, "chat", "T19 T20"),
+    _t("test_reset", Area.EXTERNAL, "[심사용 테스트 기능] 시나리오 초기 상태로 초기화(4.1: 예약 4건, 5.x: 예약 5건)", TestResetIn, TestControlOut, "chat", "T19"),
+    _t("test_run_due_tasks", Area.EXTERNAL, "[심사용 테스트 기능] 실행 시점이 된 대기 작업을 지금 실행(같은 시각 두 번 실행해도 알림은 한 번)", Actor, TestControlOut, "chat", "T19 T21"),
+    _t("test_inject_event", Area.EXTERNAL, "[심사용 테스트 기능] 모의 예약 이벤트 수신(분류 대기로 저장)", MockEventIn, ReservationOut, "chat", "T05 T06 T17"),
 ]
 
 TOOLS_BY_NAME: Dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}

@@ -67,7 +67,7 @@ def _fail(tool: str, args, code: ErrorCode, message: str, missing: Optional[List
 
 def _summary(tool: str, args) -> str:
     if tool == "extract_reservation":
-        return f"file={args.file_path} room={args.room_id or 'personal'}"
+        return f"file={args.file_path or 'text'} room={args.room_id or 'personal'}"
     return f"event={args.event_id} room={args.room_id or 'personal'}"
 
 
@@ -79,6 +79,9 @@ def _draft_id(key: str) -> str:
 def extract_reservation(args: ExtractIn) -> ExtractOut:
     """이미지/PDF/텍스트에서 예약 초안과 근거 추출  (관련: T01, T02, T03, T04, T17)"""
     tool = "extract_reservation"
+    if args.file_path is None:
+        # TODO(김재원): 텍스트 입력(args.text, text_origin) 판독을 구현한다. 계약은 docs/contract_changes.md
+        return _fail(tool, args, ErrorCode.TOOL_FAILURE, "텍스트로 판독하는 기능은 준비 중입니다.")
     try:
         doc = load_document(args.file_path)
     except ReadError as e:

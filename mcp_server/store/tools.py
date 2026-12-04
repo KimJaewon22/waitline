@@ -109,6 +109,9 @@ def check_duplicate(args: CheckDuplicateIn) -> CheckDuplicateOut:
 
 
 def save_reservation(args: SaveReservationIn) -> ReservationOut:
+    if args.reservation is None:
+        # TODO(김재원): draft_id 로 보관된 초안을 저장한다 (ready_to_save 일 때만). 계약은 docs/contract_changes.md
+        return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
     item = args.reservation.model_copy(deep=True)
     if item.owner_id != args.actor_id:
         return _error(ReservationOut, "save_reservation", args.actor_id)
