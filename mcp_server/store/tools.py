@@ -231,6 +231,9 @@ def list_reservations(args: ListReservationsIn) -> ListReservationsOut:
         items = [Reservation.model_validate_json(row[0]) for row in conn.execute("SELECT payload FROM reservations")]
         visible = [r for r in items if _view(conn, args.actor_id, args.room_id, r)
                    and (args.trip_id is None or r.trip_id == args.trip_id)]
+        if args.trip_id is not None and not visible:
+            # T26: 볼 수 있는 예약이 없는 여행은 있는지 없는지 구분하지 않고 같은 거절로 답한다.
+            return _error(ListReservationsOut, "list_reservations", args.actor_id)
         return ListReservationsOut(reservations=visible, record=_record("list_reservations", args.actor_id, True))
 
 

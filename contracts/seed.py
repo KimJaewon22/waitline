@@ -105,7 +105,7 @@ R05 = Reservation(
 
 # 5.1.3 "같은 방에 다른 여행 예약도 있다": 제주방(G01)이지만 TRIP_JEJU 가 아닌 다른 여행.
 # 이 예약은 TRIP_JEJU 의 영향 계산·대기 알림에 들어가지 않는다. 기준 5건(RESERVATIONS)에는 넣지 않고
-# 초기 상태 "5.x" 에만 더한다. 날짜·금액은 검증용 가정값.
+# 초기 상태 "5.1.3" 에만 더한다. 날짜·금액은 검증용 가정값.
 R07 = Reservation(
     id="R07", name="제주 1월 숙소", location=_G01, owner_id=JISU,  # 가정: 소유자 명시 없음
     use_date=date(2027, 1, 15), use_end_date=date(2027, 1, 16),
@@ -132,14 +132,16 @@ UNREGISTERED_IDS: List[str] = ["R06"]
 
 # 심사용 초기 상태 두 종류 (test_reset). 예약 위치·여행 연결은 각 예약 정의 그대로 고정하고,
 # 참석(ATTENDANCES)·조건(CONDITIONS)은 두 상태가 같다. 대기 작업은 어느 쪽도 없는 상태에서 시작한다.
-SCENARIOS = ("4.1", "5.x")
+SCENARIOS = ("4.1", "5.x", "5.1.3")
 
 
 def scenario_reservations(scenario: str) -> List[Reservation]:
-    """4.1: R01 이 없는 4건(개인 1 부산·제주방 2·가족방 1). 5.x: R01 이 개인 예약인 기준 5건 + 5.1.3 용 R07."""
+    """4.1: R01 이 없는 4건(개인 1 부산·제주방 2·가족방 1). 5.x: R01 이 개인 예약인 기준 5건. 5.1.3: 5.x 에 같은 방의 다른 여행 예약 R07 을 더한 6건."""
     if scenario == "4.1":
         return [r for r in RESERVATIONS if r.id != "R01"]
     if scenario == "5.x":
+        return list(RESERVATIONS)
+    if scenario == "5.1.3":
         return list(RESERVATIONS) + [R07]
     raise ValueError(f"알 수 없는 초기 상태입니다: {scenario}")
 

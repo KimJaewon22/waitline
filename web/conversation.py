@@ -1,12 +1,14 @@
 """개인/단체방 채팅에서 기존 팀 도구를 호출하는 로컬 시연 흐름."""
 import json
 import os
+from datetime import timedelta
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from contracts.execution_log import ExecutionRecord
 from contracts.models import ActionKind
-from contracts.tool_specs import CostIn, LastWaitIn
+from contracts import clock
+from contracts.tool_specs import CompareOptionsIn, CostIn, LastWaitIn, OptionKind, OptionSpec
 from mcp_server.calc import tools as calc
 from mcp_server.calc.data import InMemoryData, get_data_source
 from mcp_server.chat.service import demo
@@ -50,9 +52,12 @@ def action(actor, room, rid, kind, evidence=None):
     return record
 
 
-def agent_reply(actor, room, text, rid):
+def agent_reply(actor, room, text, rid, conversation_id=None, draft_id=None):
     """배포 담당자가 제공하는 HTTP 어댑터. actor와 room은 서버 세션에서만 받는다."""
-    payload = {"actor_id": actor, "room_id": room, "text": text, "reservation_id": rid}
+    payload = {"actor_id": actor, "room_id": room, "text": text, "reservation_id": rid,
+               "conversation_id": conversation_id}
+    if draft_id:  # 보관 중인 초안이 있을 때만: "18시 전까지야" 같은 답이 어느 초안에 대한 것인지 정한다
+        payload["draft_id"] = draft_id
     headers = {"Content-Type": "application/json"}
     token = os.getenv("BE_AGENT_TOKEN")
     if token:
@@ -69,7 +74,32 @@ def agent_reply(actor, room, text, rid):
     return reply
 
 
-def respond(actor, room, text, rid=None):
+def compare_message(args, party_size):
+    """지금 취소·내일 11:00 취소·등록 인원·한 명 추가 진행을 한 응답으로 비교한다(읽기 전용)."""
+    now = clock.now()
+    tomorrow = (now + timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
+    specs = [OptionSpec(kind=OptionKind.CANCEL_NOW), OptionSpec(kind=OptionKind.CANCEL_AT, at=tomorrow)]
+    if party_size:
+        specs += [OptionSpec(kind=OptionKind.KEEP_WITH_HEADCOUNT, headcount=n) for n in (party_size, party_size + 1)]
+    result = calc.compare_options(CompareOptionsIn(**args, options=specs))
+    return result, tomorrow
+
+
+def format_options(results, tomorrow):
+    lines = []
+    for item in results:
+        opt = item.option
+        if opt.kind == OptionKind.CANCEL_NOW:
+            lines.append(f"지금 취소 — 수수료 {item.fee_krw:,}원")
+        elif opt.kind == OptionKind.CANCEL_AT:
+            lines.append(f"내일 {opt.at:%H:%M} 취소 — 수수료 {item.fee_krw:,}원")
+        else:
+            per = f" (1인 {item.per_person_krw:,}원)" if item.per_person_krw is not None else ""
+            lines.append(f"{opt.headcount}명 진행 — 총 {item.total_krw:,}원{per}")
+    return lines
+
+
+def respond(actor, room, text, rid=None, conversation_id=None, draft_id=None):
     text = text.strip()
     if not text:
         raise ValueError("메시지를 입력해 주세요.")
@@ -78,7 +108,7 @@ def respond(actor, room, text, rid=None):
     demo.add_text(actor, room, text, sender="user")
     if os.getenv("BE_AGENT_URL"):
         try:
-            reply = agent_reply(actor, room, text, rid)
+            reply = agent_reply(actor, room, text, rid, conversation_id, draft_id)
         except RuntimeError as exc:
             demo.log_result(actor, room, ExecutionRecord(tool="agent_bridge", input_summary="채팅 전송", ok=False, error=str(exc), actor_id=actor))
             demo.add_text(actor, room, str(exc), sender="assistant")
@@ -107,13 +137,20 @@ def respond(actor, room, text, rid=None):
         args = dict(actor_id=actor, room_id=room, reservation_id=selected["id"])
         asks_for_calc = any(word in text_key for word in ("수수료", "취소비용", "마감", "기한", "언제까지"))
         if asks_for_calc and os.getenv("BE_STORE_MODE") == "team" and isinstance(get_data_source(), InMemoryData):
-            demo.add_text(actor, room, "팀 DB와 계산 엔진의 데이터 연결을 기다리고 있습니다.", sender="assistant")
+            demo.add_text(actor, room, "이 예약의 취소 규정과 기한 정보를 아직 불러오지 못했어요. 잠시 후 다시 물어봐 주세요.", sender="assistant")
             return
         if any(word in text_key for word in ("수수료","취소비용")):
             result = calc.calc_cost(CostIn(**args))
             demo.log_result(actor, room, result.record)
             msg = f"테스트 시각 기준 취소 수수료는 {result.fee_krw:,}원이에요." if result.ok else result.error
-            demo.add_text(actor, room, msg, sender="assistant", source="calc_cost")
+            compared, tomorrow = compare_message(args, selected.get("party_size"))
+            demo.log_result(actor, room, compared.record)
+            lines = format_options(compared.results, tomorrow)
+            if result.ok and lines:
+                msg += "\n선택지 비교\n" + "\n".join(lines)
+                if not compared.ok:
+                    msg += "\n확인 필요: " + (compared.error or "")
+            demo.add_text(actor, room, msg, sender="assistant", source="calc_cost · compare_options")
             return
         if any(word in text_key for word in ("마감","기한","언제까지")):
             result = calc.calc_last_wait(LastWaitIn(**args))

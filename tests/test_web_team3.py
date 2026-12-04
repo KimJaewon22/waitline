@@ -127,5 +127,6 @@ def test_agent_adapter_passes_authorized_context(browser,monkeypatch):
         monkeypatch.setenv("BE_AGENT_URL", url)
         browser.post("/api/room", json={"room_id":"G01"})
         r = browser.post("/api/chat", json={"text":"예약을 확인해줘","reservation_id":"R02"}).json()
-        assert seen == [{"actor_id":seed.USER,"room_id":"G01","text":"예약을 확인해줘","reservation_id":"R02"}]
+        assert len(seen) == 1 and {k: seen[0][k] for k in ("actor_id","room_id","text","reservation_id")} == {"actor_id":seed.USER,"room_id":"G01","text":"예약을 확인해줘","reservation_id":"R02"}
+        assert seen[0]["conversation_id"].startswith("c_") and "draft_id" not in seen[0]
         assert r["messages"][-1]["source"] == "배포 에이전트"

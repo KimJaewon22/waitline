@@ -20,7 +20,7 @@
 | `list_drafts` | `Actor` + `conversation_id: str \| None` | `DraftListOut`: `drafts: List[DraftSummary]` | 김재원 | 노출 | 보완할 초안을 고를 때. 초안 여러 개가 섞이지 않게 |
 | `discard_draft` | `Actor` + `draft_id: str`, `reason: str` | `DraftOut` | 김재원 | 노출 | 잘못 판독한 초안 버리기 |
 | `test_set_clock` | `Actor` + `at: datetime \| None`(None이면 실제 시각) | `TestControlOut` | 김재원 | 노출(심사용) | 4.1 시각 진행. 바꾼 뒤 스케줄러 1회 실행 |
-| `test_reset` | `Actor` + `scenario: Literal["4.1", "5.x"]` | `TestControlOut` | 김재원 | 노출(심사용) | 초기 상태 두 종류 (R01 없는 4건 / R01 있는 5건) |
+| `test_reset` | `Actor` + `scenario: Literal["4.1", "5.x", "5.1.3"]` | `TestControlOut` | 김재원 | 노출(심사용) | 초기 상태 세 종류 (R01 없는 4건 / R01 있는 5건 / 5건 + 같은 방 다른 여행 예약 R07 = 6건) |
 | `test_run_due_tasks` | `Actor` | `TestControlOut` + `tasks: List[WaitTask]` | 김재원 | 노출(심사용) | 5.3.2 "같은 시각 두 번 실행"을 화면에서 재현 |
 | `test_inject_event` | `MockEventIn` (기존) | `ReservationOut` | 김재원 | 노출(심사용) | 기존 `inject_mock_event`의 이름만 바꿈 |
 | `test_switch_user` | `Actor` + `user_id: str` | `TestControlOut` | 김재원 | **보류** | 결정 1(actor_id)이 B안일 때만. R1 진단 후 |

@@ -1,7 +1,8 @@
 """Explicitly commit an actor/room-bound extraction draft through the team's store."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import os
+from uuid import uuid4
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -23,6 +24,7 @@ class Draft:
     reservation: Reservation
     content: bytes
     suffix: str
+    draft_id: str = field(default_factory=lambda: "d_" + uuid4().hex[:12])
 
 
 def _retain(path: Path, content: bytes):
