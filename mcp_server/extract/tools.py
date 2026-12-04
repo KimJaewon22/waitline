@@ -14,6 +14,8 @@ parse_event         : 모의 예약 이벤트·변경 통지 → 예약 초안
 """
 from __future__ import annotations
 
+import hashlib
+import sqlite3
 from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
@@ -26,8 +28,10 @@ from contracts.models import (AddPersonRule, FeeTier, LocationKind,
                               SourceKind)
 from contracts.tool_specs import ErrorCode, ExtractIn, ExtractOut, ParseEventIn
 
+from mcp_server.store import drafts
+
 from .parser import parse_text
-from .reader import ReadError, load_document
+from .reader import Document, ReadError, load_document
 from .vision import install_from_env
 
 # 환경 변수(EXTRACT_VISION_PROVIDER·EXTRACT_VISION_MODEL·LLM_API_KEY)가 갖춰졌을 때만 이미지 판독기를 연결한다
@@ -79,13 +83,21 @@ def _draft_id(key: str) -> str:
 def extract_reservation(args: ExtractIn) -> ExtractOut:
     """이미지/PDF/텍스트에서 예약 초안과 근거 추출  (관련: T01, T02, T03, T04, T17)"""
     tool = "extract_reservation"
-    if args.file_path is None:
-        # TODO(김재원): 텍스트 입력(args.text, text_origin) 판독을 구현한다. 계약은 docs/contract_changes.md
-        return _fail(tool, args, ErrorCode.TOOL_FAILURE, "텍스트로 판독하는 기능은 준비 중입니다.")
-    try:
-        doc = load_document(args.file_path)
-    except ReadError as e:
-        return _fail(tool, args, ErrorCode(e.code), str(e))
+    from_text = args.file_path is None
+    if from_text:
+        # 채팅에 붙여 넣은 글(user_text) 또는 빌더 모델이 이미지에서 옮긴 글(model_transcription). 파일과 같은 규칙으로 판독한다.
+        if not (args.text or "").strip():
+            return _fail(tool, args, ErrorCode.INVALID_INPUT, "판독할 확인서 글이 비어 있습니다.")
+        sha = hashlib.sha256(args.text.encode("utf-8")).hexdigest()
+        kind = SourceKind.MODEL_TRANSCRIPTION if args.text_origin == "model_transcription" else SourceKind.TEXT
+        doc = Document(text=args.text, kind=kind, sha256=sha)
+        source_ref = f"text:{sha[:12]}"
+    else:
+        try:
+            doc = load_document(args.file_path)
+        except ReadError as e:
+            return _fail(tool, args, ErrorCode(e.code), str(e))
+        source_ref = args.file_path
 
     p = parse_text(doc.text)
     notes = list(p.notes)
@@ -112,7 +124,7 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
                     add_person=AddPersonRule(**add) if add else None)
 
     external_ref = p.values.get("external_ref")
-    key = reservation_key(external_ref, args.file_path, doc.sha256)
+    key = reservation_key(external_ref, source_ref, doc.sha256)
     page = 1 if doc.kind == SourceKind.PDF else None
     try:
         draft = Reservation(
@@ -131,17 +143,31 @@ def extract_reservation(args: ExtractIn) -> ExtractOut:
             arrival_deadline=p.values.get("arrival_deadline"),
             external_ref=external_ref,
             policy=policy,
-            source=Source(kind=doc.kind, ref=args.file_path, evidence=_evidence_text(p.evidence, notes), page=page),
+            source=Source(kind=doc.kind, ref=source_ref, evidence=_evidence_text(p.evidence, notes), page=page),
             dedupe_key=key,
         )
     except ValidationError as e:
         return _fail(tool, args, ErrorCode.INVALID_INPUT, f"추출한 값이 예약 형식에 맞지 않습니다: {e.errors()[0]['msg']}", missing)
 
+    stored_id: Optional[str] = None
+    needs: List[str] = []
+    if from_text:
+        # 누락이 있어도 초안을 버리지 않고 보관한다 (보완 → 재검증 → 최초 저장). 모델 판독 값 중 기한·금액은 확인이 필요하다.
+        if args.text_origin == "model_transcription":
+            needs = drafts.confirmation_targets(draft)
+        try:
+            stored_id = drafts.create(args.actor_id, args.room_id, args.conversation_id, draft, missing, needs,
+                                      args.text_origin)
+        except sqlite3.Error:
+            return _fail(tool, args, ErrorCode.TOOL_FAILURE, "초안을 보관하지 못했습니다. 다시 시도해 주세요.", missing)
+
     record = ExecutionRecord(tool=tool, input_summary=_summary(tool, args), ok=True,
-                             after={"draft_id": draft.id, "missing_fields": missing,
+                             after={"draft_id": draft.id, "missing_fields": missing, "stored_draft_id": stored_id,
+                                    "needs_confirmation": needs,
                                     "policy_registered": policy.registered, "content_sha256": doc.sha256},
                              sources=[draft.source], actor_id=args.actor_id)
-    return ExtractOut(ok=True, reservation_draft=draft, missing_fields=missing, record=record)
+    return ExtractOut(ok=True, reservation_draft=draft, missing_fields=missing, draft_id=stored_id,
+                      needs_confirmation=needs, record=record)
 
 
 # ---------- parse_event ----------
