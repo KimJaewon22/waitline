@@ -47,7 +47,7 @@
 | R3 | **코드 동결 직전** | R2 테스트에서 나온 버그 수정 | 정우진 심사위원 역할 테스트 통과 |
 
 - **R3 신청 시점에 코드 동결.** 그 뒤에는 리허설·영상만 한다. Agent 지시문 수정도 같은 시점까지 신청한다. 동결 시점은 R1에서 잰 검수 소요 시간을 보고 제출 마감에서 거꾸로 잡는다.
-- [ ] **R1 임시 진단 도구 `debug_request_info`** (박창현): 받은 HTTP 헤더·도구 인자를 그대로 돌려준다. 빌더가 세션 ID·사용자 정보를 MCP로 넘기는지 확인하고, 그 결과로 B-4(actor_id)와 P0-4(세션 분리)를 결정한다.
+- [x] **R1 임시 진단 도구 `debug_request_info`** (박창현): 받은 HTTP 헤더·도구 인자를 그대로 돌려준다. → `mcp_server/debug_tool.py`, `MCP_DEBUG_TOOL=1`일 때만 등록, 인증·쿠키·토큰류 헤더 값은 길이만 표시. 빌더가 세션 ID·사용자 정보를 MCP로 넘기는지 확인하고, 그 결과로 B-4(actor_id)와 P0-4(세션 분리)를 결정한다.
   - [ ] 확인 결과를 이 문서에 기록한다.
   - [ ] **R2 전에 반드시 제거**하고, R2 배포 뒤 `tools/list`에 없는지 검증한다 (헤더에 토큰 등이 담길 수 있다).
 
@@ -111,9 +111,9 @@
 | 환경 변수 수 | 코드가 읽는 키 9개 + `.env.example` 전용 2개(아래 B-5) | ✅ 한도 안 |
 
 ### B-1. Streamable HTTP 진입점 — 담당: 박창현 · B-P0
-- [ ] `server.py`를 Streamable HTTP로 실행한다. host `0.0.0.0`, 포트는 `PORT` 환경 변수(기본 8000).
-- [ ] `requirements.txt`의 mcp를 **테스트한 버전 `mcp==1.30.0`으로 고정**한다. 빌더가 최신 버전을 설치해도 동작이 같아야 한다.
-- [ ] **Host 헤더 점검**: `FastMCP(...)`를 만들 때 `host="0.0.0.0"`을 넘기거나(이 경우 보호가 자동으로 켜지지 않는다) `transport_security`에 빌더 도메인을 허용 호스트로 넣는다. 로컬에서 `curl -i -X POST -H "Host: test.example.com" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://localhost:8000/mcp`가 421/403이 아닌지 확인한다.
+- [x] `server.py`를 Streamable HTTP로 실행한다. host `0.0.0.0`, 포트는 `PORT` 환경 변수(기본 8000).
+- [x] `requirements.txt`의 mcp를 **테스트한 버전 `mcp==1.30.0`으로 고정**한다. 빌더가 최신 버전을 설치해도 동작이 같아야 한다.
+- [x] **Host 헤더 점검** (`tests/test_server_deploy.py`, `scripts/check_mcp_http.py --host-check`로 확인): `FastMCP(...)`를 만들 때 `host="0.0.0.0"`을 넘기거나(이 경우 보호가 자동으로 켜지지 않는다) `transport_security`에 빌더 도메인을 허용 호스트로 넣는다. 로컬에서 `curl -i -X POST -H "Host: test.example.com" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://localhost:8000/mcp`가 421/403이 아닌지 확인한다.
 - **수정안 (미적용)**
   ```python
   # mcp_server/server.py 하단
@@ -131,12 +131,12 @@
 - **완료 기준**: `python -m mcp_server.server` 실행 후 `http://localhost:8000/mcp`에 MCP 클라이언트가 붙어 `tools/list`가 나온다. `pytest` 전체 통과(현재 241 passed / 2 skipped 유지).
 
 ### B-2. Dockerfile·.dockerignore — 담당: 박창현 · B-P0
-- [ ] 저장소 루트에 `Dockerfile` 작성: `python:3.11-slim`, `tzdata` 설치, `TZ=Asia/Seoul`, requirements 설치, `EXPOSE 8000`.
-- [ ] 서버 + 스케줄러 동시 실행. **권장: 서버 프로세스 안 백그라운드 스레드.**
+- [x] 저장소 루트에 `Dockerfile` 작성 (로컬에 Docker가 없어 `docker build`는 아직 미검증): `python:3.11-slim`, `tzdata` 설치, `TZ=Asia/Seoul`, requirements 설치, `EXPOSE 8000`.
+- [x] 서버 + 스케줄러 동시 실행. **권장: 서버 프로세스 안 백그라운드 스레드.** → `scheduler.start_in_background()`. 같은 프로세스에서는 매초 `sync_clock()`을 하지 않고(시작 때 한 번), `tick()`은 잠금으로 직렬화
   - 이유: ① "컨테이너 하나 = 서버 하나" 규칙에 가장 안전하다 (프로세스 감시자 불필요) ② 한쪽만 죽고 컨테이너는 살아 있는 상태가 생기지 않는다 ③ 같은 프로세스라 SQLite 동시 쓰기 경합이 줄고, 시계(clock)도 공유한다 ④ entrypoint 스크립트(`&`로 띄우기)는 스케줄러가 죽어도 아무도 모른다.
   - 수정안: `build_server()` 이후 `threading.Thread(target=scheduler.run_forever, daemon=True).start()`. `SCHEDULER_ENABLED=0`으로 끌 수 있게 한다(테스트용). 기존 `python -m mcp_server.store.scheduler` 단독 실행은 그대로 둔다.
   - 확인할 것: `run_forever()`의 `sync_clock()`이 DB의 테스트 시각을 따라가므로, 같은 프로세스에서 `clock`을 공유할 때 MCP 도구 쪽 시각 변경과 충돌하지 않는지.
-- [ ] `.dockerignore`: `.venv/`, `.git/`, `.claude/`(worktrees 포함), `.pytest_cache/`, `__pycache__/`, `data.db`, `uploads/*`(폴더는 유지), `.env`, `*.docx`, `docs/`, `tests/`. `testdata/`는 시드·판독 샘플이 런타임에 필요한지 확인 후 결정한다 (필요하면 포함).
+- [x] `.dockerignore`: `.venv/`, `.git/`, `.claude/`(worktrees 포함), `.pytest_cache/`, `__pycache__/`, `data.db`, `uploads/*`(폴더는 유지), `.env`, `*.docx`, `docs/`, `tests/`. `testdata/`는 시드·판독 샘플이 런타임에 필요한지 확인 후 결정한다 (필요하면 포함).
 - **수정안 (미적용)**
   ```dockerfile
   FROM python:3.11-slim
@@ -153,10 +153,10 @@
 - **완료 기준**: `docker build`가 성공하고 이미지 안에 `.venv`·`.git`·`data.db`·`.env`가 없다. 컨테이너 안에서 `date`가 KST를 출력한다.
 
 ### B-3. DB 영속성과 시드 — 담당: 박창현 · B-P0
-- [ ] **시작 시 DB가 비어 있으면 `db.reset_to_seed()`를 실행**한다. 지금 `init_db()`는 테이블만 만들어서 새 컨테이너는 예약 0건·방 접근 403이 된다 (P0-3에서 확인한 문제와 같다).
+- [x] **시작 시 DB가 비어 있으면 `db.reset_to_seed()`를 실행**한다. → `server.seed_if_empty()`: 초기 상태 4.1(R01 없는 4건, `SEED_SCENARIO`로 변경 가능). 데이터가 있으면 건드리지 않음. 지금 `init_db()`는 테이블만 만들어서 새 컨테이너는 예약 0건·방 접근 403이 된다 (P0-3에서 확인한 문제와 같다).
 - [ ] `DB_PATH`를 쓰기 가능한 절대 경로(`/app/var/data.db`)로 둔다. 빌더가 볼륨을 지원하는지 확인한다. 지원하지 않으면 **재배포·재시작마다 시드 상태로 돌아간다**고 가정한다.
 - [ ] 심사 시나리오 검토: 재시작으로 초기화돼도 기획서 4·5장 시나리오가 처음부터 다시 실행되는지 확인한다. 초기화가 오히려 재실행 일관성(P0-4)에 유리할 수 있다. 반대로 심사위원이 등록한 예약이 중간 재시작으로 사라지면 결과가 달라지므로, 심사 기간에는 재배포하지 않는다.
-- [ ] `BE_STORE_MODE=team` 필수 (기본 `local_demo`는 초안 저장이 `RuntimeError`).
+- [x] `BE_STORE_MODE=team` 필수 (Dockerfile ENV) (기본 `local_demo`는 초안 저장이 `RuntimeError`).
 - **완료 기준**: 빈 볼륨으로 띄운 컨테이너에서 `list_reservations`가 시드 예약을 돌려준다. 컨테이너 재시작 후에도 같은 결과.
 
 ### B-4. actor_id 결정 — 담당: 김건(안 작성) · **팀장(김재원) 결정 필요 (`contracts/` 영역)** · B-P0
@@ -178,14 +178,14 @@
 | `DB_PATH` | 환경 변수 | `/app/var/data.db` | |
 | `BE_STORE_MODE` | 환경 변수 | `team` | |
 | `PORT` | 환경 변수 | `8000` | B-1에서 추가 |
-| `BUILDER_ACTOR_ID` | 환경 변수 | `u_me` | 결정 1: R1 동안 임시 A안 |
+| `BUILDER_ACTOR_ID` | 환경 변수 | `u_user` (seed.USER=창현. `u_me`는 시드에 없는 ID) | 결정 1: R1 동안 임시 A안 |
 | `EXTRACT_ALLOWED_DIRS` | 환경 변수 | (생략) | 필요할 때만 |
 | `EXTRACT_VISION_*`·`LLM_API_KEY` | 제외 | | 서버 vision 끔 (결정 4) |
 | `BE_MCP_TOKEN` | 시크릿 | | 빌더 MCP에는 불필요(web 전용). 넣지 않음 |
 | `BUILDER_API_KEY`·`BE_AGENT_URL`·`BE_AGENT_TOKEN`·`BE_TEST_CONTROLS`·`EXTRACT_CACHE_DIR` | 제외 | | web 브리지·로컬 전용. `BUILDER_API_KEY`는 코드에서 읽지 않는다 |
 
 - 합계: 환경 변수 5~6개(한도 10), **시크릿 0개**(한도 5).
-- [ ] `.env.example`을 위 분류로 정리하고 `PORT`·`BUILDER_ACTOR_ID`를 추가한다.
+- [x] `.env.example`을 위 분류로 정리하고 `PORT`·`BUILDER_ACTOR_ID`를 추가한다.
 - **완료 기준**: 빌더 등록 창에 넣을 값 목록이 확정되고, 시크릿 값은 어디에도 커밋되지 않는다.
 
 ### B-6. 파일 입력 대체 경로 — 담당: 김재원 (빌더 첨부 확인은 정우진) · B-P1

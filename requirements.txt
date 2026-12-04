@@ -1,5 +1,5 @@
 pydantic>=2.6
-mcp>=1.2,<2     # 현재 FastMCP v1 진입점 사용
+mcp==1.30.0     # FastMCP v1 진입점. 빌더 배포본과 같은 버전으로 고정 (Host 보호 동작 확인한 버전)
 fastapi>=0.110  # web 시연 화면
 uvicorn>=0.29
 tzdata          # Windows 에서 Asia/Seoul 용
