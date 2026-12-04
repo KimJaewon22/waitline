@@ -83,8 +83,16 @@ def test_reset_41_starts_without_r01_four_reservations(local):
     assert any(log["tool"] == "test_reset" for log in demo.state(seed.USER)["logs"])
 
 
-def test_reset_5x_has_r01_personal_and_other_trip_reservation(local):
+def test_reset_5x_is_the_five_reservations_of_5_2_2(local):
     out = chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.x"))
+    assert out.ok and out.message.startswith(TAG)
+    rows = {r["id"]: r for r in demo.overview(seed.USER)}
+    assert set(rows) == {"R01", "R02", "R03", "R04", "R05"}  # 5.2.2: 시작 5건 (R07 없음)
+    assert {i for i, r in rows.items() if r["location"]["kind"] == "personal"} == {"R01", "R04"}
+
+
+def test_reset_513_adds_other_trip_reservation(local):
+    out = chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.1.3"))
     assert out.ok and out.message.startswith(TAG)
     rows = {r["id"]: r for r in demo.overview(seed.USER)}
     assert set(rows) == {"R01", "R02", "R03", "R04", "R05", "R07"}
@@ -119,7 +127,7 @@ def test_team_reset_seeds_empty_db_for_both_scenarios(team):
     assert clock.now() == seed.BASE_TIME
     _wait_task()
     assert _count("wait_tasks") == 1
-    assert chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.x")).ok
+    assert chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.1.3")).ok
     assert _ids() == {"R01", "R02", "R03", "R04", "R05", "R07"}
     assert _count("wait_tasks") == 0  # 초기화하면 대기 작업도 사라진다
     listed = store.list_reservations(ListReservationsIn(actor_id=seed.USER))
@@ -192,7 +200,7 @@ def test_run_due_in_local_demo_reports_no_tasks(local):
 
 def test_other_trip_reservation_in_same_room_gets_no_notification(team):
     """5.1.3: 제주방의 다른 여행 예약(R07)에는 알림이 가지 않는다."""
-    chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.x"))
+    chat.test_reset(spec.TestResetIn(actor_id=seed.USER, scenario="5.1.3"))
     _wait_task()
     clock.set_now(AT_1700)
     chat.test_run_due_tasks(Actor(actor_id=seed.USER))

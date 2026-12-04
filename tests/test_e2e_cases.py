@@ -181,7 +181,6 @@ def test_T26_jisu_cannot_read_list_or_move_private_reservations(target):
         assert private not in payload
 
 
-@pytest.mark.xfail(strict=True, reason="T26 requires an explicit refusal. The personal trip list returns ok=True with no rows.")
 def test_T26_personal_trip_list_returns_permission_denied():
     out = call("list_reservations", actor_id=seed.JISU, trip_id=seed.R04.trip_id)
     assert not out.ok and out.error_code == ErrorCode.PERMISSION_DENIED

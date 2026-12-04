@@ -503,7 +503,7 @@ class TestSetClockIn(Actor):
 
 
 class TestResetIn(Actor):
-    scenario: Literal["4.1", "5.x"]  # 4.1: R01 없는 4건에서 시작 / 5.x: R01 있는 5건에서 시작
+    scenario: Literal["4.1", "5.x", "5.1.3"]  # 4.1: R01 없는 4건 / 5.x: R01 있는 5건 / 5.1.3: 5건 + 같은 방의 다른 여행 예약 R07
 
 
 class TestControlOut(ToolResult):
@@ -566,7 +566,7 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("discard_draft", Area.RESERVATION, "보관 중인 예약 초안 폐기", DiscardDraftIn, DraftOut, "store", "T03"),
     # 심사용 테스트 도구 (설명 첫머리에 [심사용 테스트 기능] 표기)
     _t("test_set_clock", Area.EXTERNAL, "[심사용 테스트 기능] 테스트 시각 변경(없으면 실제 시각으로 복귀) 후 대기 작업 확인", TestSetClockIn, TestControlOut, "chat", "T19 T20"),
-    _t("test_reset", Area.EXTERNAL, "[심사용 테스트 기능] 시나리오 초기 상태로 초기화(4.1: 예약 4건, 5.x: 예약 5건)", TestResetIn, TestControlOut, "chat", "T19"),
+    _t("test_reset", Area.EXTERNAL, "[심사용 테스트 기능] 시나리오 초기 상태로 초기화(4.1: 예약 4건, 5.x: 예약 5건, 5.1.3: 예약 6건)", TestResetIn, TestControlOut, "chat", "T19"),
     _t("test_run_due_tasks", Area.EXTERNAL, "[심사용 테스트 기능] 실행 시점이 된 대기 작업을 지금 실행(같은 시각 두 번 실행해도 알림은 한 번)", Actor, TestControlOut, "chat", "T19 T21"),
     _t("test_inject_event", Area.EXTERNAL, "[심사용 테스트 기능] 모의 예약 이벤트 수신(분류 대기로 저장)", MockEventIn, ReservationOut, "chat", "T05 T06 T17"),
 ]
