@@ -14,6 +14,7 @@ from contracts.tool_specs import (
     DecisionTimeIn,
     DecisionTimeOut,
     ErrorCode,
+    ImpactDecision,
     ImpactOut,
     DecisionDeadline,
     LastWaitIn,
@@ -237,7 +238,14 @@ def calc_impact(args: ReservationIdIn) -> ImpactOut:
         tool="calc_impact", input_summary=f"reservation_id={r.id} trip_id={r.trip_id}", ok=True,
         after={"items": [i.model_dump(mode="json") for i in imp.items]},
         sources=[by_id[i.reservation_id].source for i in imp.items], actor_id=args.actor_id)
-    return ImpactOut(ok=True, conditions_met=imp.conditions_met, headcount_yes=imp.headcount_yes,
+    decisions = [(it, d) for it in imp.items for d in it.report.decisions]
+    # 같은 시각이면 참석자 답변에 달린 결정을 먼저 보여 준다.
+    decisions.sort(key=lambda pair: (pair[1].last_wait_at is None, pair[1].last_wait_at,
+                                     not bool(pair[1].depends_on)))
+    ordered = [ImpactDecision(reservation_id=it.reservation_id, name=it.name, kind=d.kind.value,
+                              label=d.label, last_wait_at=d.last_wait_at, deadline_at=d.deadline_at)
+               for it, d in decisions]
+    return ImpactOut(ordered_decisions=ordered, ok=True, conditions_met=imp.conditions_met, headcount_yes=imp.headcount_yes,
                      headcount_pending=imp.headcount_pending,
                      affected_reservation_ids=[i.reservation_id for i in imp.items],
                      recommendation=" / ".join(lines), record=rec)
