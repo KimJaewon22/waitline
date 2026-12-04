@@ -1,7 +1,8 @@
 """F06 참석 안내와 특정 수신자에게 보내는 응답 요청."""
 from contracts import dedupe, seed
 from contracts.models import AttendanceStatus, LocationKind
-from contracts.tool_specs import ErrorCode, SendMessageIn, TripIdIn
+from contracts.tool_specs import ErrorCode, LastWaitIn, SendMessageIn, TripIdIn
+from mcp_server.calc import tools as calc
 from mcp_server.chat import tools as chat
 from mcp_server.chat.service import ROOMS, USERS, demo
 from mcp_server.store import tools as store
@@ -40,6 +41,20 @@ def _attendance(actor, room, trip):
     return people
 
 
+def _add_person_time(actor, room, rid):
+    """인원 추가 결정의 권장 처리 시각 문구. 시각은 계산 엔진 결과만 쓰고 여기서 계산하지 않는다."""
+    try:
+        result = calc.calc_last_wait(LastWaitIn(actor_id=actor, room_id=room, reservation_id=rid))
+    except Exception:
+        return ""
+    if not result.ok:
+        return ""
+    for decision in result.decisions:
+        if decision.kind == "add_person" and decision.last_wait_at:
+            return f" 권장 처리 시각은 {decision.last_wait_at.month}월 {decision.last_wait_at.day}일 {decision.last_wait_at:%H:%M}이에요."
+    return ""
+
+
 def suggestions(actor, room, rid):
     try:
         reservation = select_reservation(actor, room, rid)
@@ -75,7 +90,8 @@ def for_visible_reservation(actor, room, reservation):
         notes.append(f"이 여행에서 참석을 확정한 인원은 {confirmed}명이에요.")
     if booked is not None:
         if confirmed > booked:
-            notes.append(f"업체 예약은 {booked}명이에요. {confirmed - booked}명 추가가 가능한지 업체에 확인해 주세요.")
+            notes.append(f"업체 예약은 {booked}명이에요. {confirmed - booked}명 추가가 가능한지 업체에 확인해 주세요."
+                         + _add_person_time(actor, room, reservation["id"]))
         elif confirmed < booked:
             notes.append(f"업체 예약은 {booked}명이에요. 참석 확정 인원이 정해지면 예약 인원을 확인해 주세요.")
         else:
