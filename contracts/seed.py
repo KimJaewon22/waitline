@@ -28,7 +28,7 @@ def _dt(month: int, day: int, hour: int, minute: int = 0) -> datetime:
 USER, JISU, MINSU, MOM, COLLEAGUE = "u_user", "u_jisu", "u_minsu", "u_mom", "u_colleague"
 
 USERS: List[User] = [
-    User(id=USER, name="사용자"),
+    User(id=USER, name="창현"),
     User(id=JISU, name="지수"),
     User(id=MINSU, name="민수"),
     User(id=MOM, name="어머니"),
@@ -44,6 +44,7 @@ ROOMS: List[Room] = [
 
 # ---------- 여행 ----------
 TRIP_JEJU, TRIP_BUSAN, TRIP_GANGNEUNG = "TRIP_JEJU", "TRIP_BUSAN", "TRIP_GANGNEUNG"
+TRIP_JEJU_JAN = "TRIP_JEJU_JAN"  # 같은 제주 여행방의 다른 여행 (5.1.3)
 
 # ---------- 예약 (8장) ----------
 _PERSONAL = ManagedLocation(kind=LocationKind.PERSONAL)
@@ -102,6 +103,20 @@ R05 = Reservation(
     source=_src(SourceKind.MANUAL, "R05", "시나리오 8장: 강릉 펜션 / 가족 여행방 (목록·권한 검증용)"),
     trip_id=TRIP_GANGNEUNG)
 
+# 5.1.3 "같은 방에 다른 여행 예약도 있다": 제주방(G01)이지만 TRIP_JEJU 가 아닌 다른 여행.
+# 이 예약은 TRIP_JEJU 의 영향 계산·대기 알림에 들어가지 않는다. 기준 5건(RESERVATIONS)에는 넣지 않고
+# 초기 상태 "5.x" 에만 더한다. 날짜·금액은 검증용 가정값.
+R07 = Reservation(
+    id="R07", name="제주 1월 숙소", location=_G01, owner_id=JISU,  # 가정: 소유자 명시 없음
+    use_date=date(2027, 1, 15), use_end_date=date(2027, 1, 16),
+    party_size=2, amount_krw=180_000,
+    policy=Policy(
+        cancel=[FeeTier(deadline=datetime(2027, 1, 10, 18, 0, tzinfo=KST), fee_krw=0,
+                        note="무료 취소 (1/10 18:00 전까지)")]),
+    source=Source(kind=SourceKind.MANUAL, ref="contracts.seed.R07", simulated=True,
+                  evidence="5.1.3 검증용 가정 데이터: 제주 여행방의 다른 여행 예약"),
+    trip_id=TRIP_JEJU_JAN)
+
 # R06 은 기준 상태에서 '미등록'. 이벤트 IMPORT-001 이 주입되면 아래 초안이 생성되어
 # 저장 위치 선택 전(UNASSIGNED)까지 사용자 개인에게만 보인다.
 R06_AFTER_IMPORT = Reservation(
@@ -114,6 +129,19 @@ R06_AFTER_IMPORT = Reservation(
 # 기준 상태에 등록된 예약 5건 (T08: 개인 R01·R04, 제주방 R02·R03, 가족방 R05)
 RESERVATIONS: List[Reservation] = [R01, R02, R03, R04, R05]
 UNREGISTERED_IDS: List[str] = ["R06"]
+
+# 심사용 초기 상태 두 종류 (test_reset). 예약 위치·여행 연결은 각 예약 정의 그대로 고정하고,
+# 참석(ATTENDANCES)·조건(CONDITIONS)은 두 상태가 같다. 대기 작업은 어느 쪽도 없는 상태에서 시작한다.
+SCENARIOS = ("4.1", "5.x")
+
+
+def scenario_reservations(scenario: str) -> List[Reservation]:
+    """4.1: R01 이 없는 4건(개인 1 부산·제주방 2·가족방 1). 5.x: R01 이 개인 예약인 기준 5건 + 5.1.3 용 R07."""
+    if scenario == "4.1":
+        return [r for r in RESERVATIONS if r.id != "R01"]
+    if scenario == "5.x":
+        return list(RESERVATIONS) + [R07]
+    raise ValueError(f"알 수 없는 초기 상태입니다: {scenario}")
 
 # 테스트 이벤트 (모의 예약 수신)
 EVENTS: List[Dict[str, object]] = [

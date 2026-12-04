@@ -37,7 +37,7 @@ class Room(Body):
 
 
 class Switch(Body):
-    actor_id: Literal["u_user", "u_jisu", "u_minsu"]
+    actor_id: Literal["u_user", "u_jisu", "u_minsu", "u_mom"]
 
 
 class Reply(Body):
