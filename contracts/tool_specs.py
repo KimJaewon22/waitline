@@ -146,6 +146,7 @@ class ReservationIdIn(Actor):
 
 class ReservationOut(ToolResult):
     reservation: Optional[Reservation] = None
+    message: str = ""  # 사용자에게 보일 안내. 심사용 테스트 도구는 "[심사용 테스트 기능]"으로 시작한다
 
 
 class ListReservationsIn(Actor):
@@ -159,6 +160,7 @@ class ListReservationsOut(ToolResult):
 class MoveLocationIn(Actor):
     reservation_id: str
     to_room_id: Optional[str] = None  # None 이면 개인으로. 분류 대기 예약의 위치 선택에도 사용
+    trip_id: Optional[str] = None  # 방에 여행이 여러 개일 때 사용자가 고른 여행. 그 방의 여행이어야 한다
 
 
 class ActionIn(Actor):
@@ -466,7 +468,7 @@ class DraftSummary(BaseModel):
 
 class CompleteDraftIn(Actor):
     draft_id: str
-    answers: Dict[str, Any]  # 필드명 → 값 (예: {"policy.cancel[0].deadline": "2026-12-10T18:00:00+09:00"})
+    answers: Dict[str, Any]  # 필드명 → 값 (예: {"policy.cancel.free_deadline": "2026-12-10T18:00:00+09:00"}). 키 규칙은 mcp_server/store/drafts.py 상단 참고
     evidence: str  # 사용자 답변 원문. 출처는 SourceKind.USER_ANSWER 로 기록한다
     confirm_fields: List[str] = []  # 사용자가 확인한 모델 판독 항목
     conversation_id: Optional[str] = None

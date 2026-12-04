@@ -22,6 +22,7 @@ from contracts.models import (Attendance, AttendanceStatus, Condition,
 class DecisionKind(str, Enum):
     CANCEL = "cancel"  # 취소·수수료 구간 (무료 취소 포함)
     ADD_PERSON = "add_person"  # 인원 추가
+    REDUCE_PERSON = "reduce_person"
     KEEP = "keep"  # 예약 유지 (참석·조건에 의존하는지)
 
 
@@ -160,6 +161,25 @@ def _add_person_decision(r: Reservation, now: datetime, buffer: int,
         reasoning=reasoning)
 
 
+def _reduce_person_decision(r: Reservation, now: datetime, buffer: int) -> Optional[Decision]:
+    rule = r.policy.reduce_person
+    base = dict(kind=DecisionKind.REDUCE_PERSON, label="인원 감소", buffer_minutes=buffer)
+    if not r.policy.reduce_person_registered or (rule is not None and not rule.tiers):
+        return Decision(**base, status=DecisionStatus.MISSING_INFO, missing_info=["인원 감소 규정 미확인"])
+    if rule is None:
+        return None
+    tier = active_tier(rule.tiers, now)
+    deadline = tier.deadline if tier else max(t.deadline for t in rule.tiers)
+    last_wait = deadline - timedelta(minutes=buffer)
+    reached = now >= last_wait
+    status = (DecisionStatus.PASSED if tier is None else
+              DecisionStatus.RECOMMENDED_REACHED if reached else DecisionStatus.OPEN)
+    return Decision(**base, status=status, deadline_at=deadline, last_wait_at=last_wait,
+                    recommended_reached=reached,
+                    missing_info=[] if tier else ["마지막 구간 이후의 인원 감소 규정 미확인"],
+                    reasoning=[f"인원 감소 마감 {_fmt(deadline)}, 권장 처리 {_fmt(last_wait)}."])
+
+
 def effective_min_headcount(r: Reservation, conditions: List[Condition]) -> Optional[int]:
     """예약(업체) 최소 인원과 여행 진행 조건의 최소 인원 중 더 엄격한 값."""
     mins = [int(c.params["min_headcount"]) for c in conditions
@@ -245,6 +265,9 @@ def calc_deadlines(reservation: Reservation, attendances: List[Attendance],
     add = _add_person_decision(reservation, now, buffer_minutes, pending)
     if add is not None:
         decisions.append(add)
+    reduce = _reduce_person_decision(reservation, now, buffer_minutes)
+    if reduce is not None:
+        decisions.append(reduce)
     keep = _keep_decision(reservation, now, buffer_minutes, cancel, attendances, conditions)
     if keep is not None:
         decisions.append(keep)

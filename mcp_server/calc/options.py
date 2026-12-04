@@ -32,12 +32,33 @@ def evaluate_option(r: Reservation, opt: OptionSpec, now: Optional[datetime] = N
             return None, [f"{at.strftime('%m/%d %H:%M')} 시점의 취소 수수료 규정"]
         return OptionResult(option=opt, fee_krw=fee, note=f"{at.strftime('%m/%d %H:%M')} 취소 수수료 {fee:,}원"), []
 
-    # KEEP_WITH_HEADCOUNT
+    reducing = opt.kind == OptionKind.REDUCE_HEADCOUNT
+    if reducing and (not r.policy.reduce_person_registered or not r.policy.reduce_person
+                     or not r.policy.reduce_person.tiers):
+        return None, ["인원 감소 규정 미확인"]
     n = opt.headcount
     if n is None or n < 1:
         return None, ["진행 인원(headcount)"]
     if r.amount_krw is None or r.party_size is None:
         return None, [m for m, v in (("예약 금액", r.amount_krw), ("예약 인원", r.party_size)) if v is None]
+    if reducing:
+        removed = r.party_size - n
+        if removed <= 0:
+            return None, ["등록 인원보다 적은 감소 후 인원(headcount)"]
+        at = clock.to_kst(opt.at or now)
+        tier = active_tier(r.policy.reduce_person.tiers, at)
+        if tier is None:
+            return None, ["해당 시점의 인원 감소 규정 미확인"]
+        # 비율 수수료는 1인분을 원 단위로 절사한 뒤 감소 인원을 곱한다.
+        unit_fee = tier.fee_krw
+        if unit_fee is None:
+            unit_fee = tier.fee_for(r.amount_krw) // r.party_size
+        fee = removed * unit_fee
+        refund_before_fee = r.amount_krw * removed // r.party_size
+        total = r.amount_krw - refund_before_fee + fee
+        note = f"{removed}명 감소, 1인당 수수료 {unit_fee:,}원, 차감 전 환불액 {refund_before_fee:,}원"
+        return OptionResult(option=opt, fee_krw=fee, total_krw=total,
+                            per_person_krw=total // n, note=note), []
     if n == r.party_size:
         total, note = r.amount_krw, f"등록 인원 {n}명 그대로 진행"
     elif n > r.party_size:

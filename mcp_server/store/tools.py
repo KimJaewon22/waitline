@@ -22,7 +22,7 @@ from contracts.tool_specs import (
     WaitTaskIdIn, WaitTaskOut,
 )
 
-from . import db
+from . import db, drafts
 
 
 def _record(tool, actor, ok, before=None, after=None, error=None, sources=None):
@@ -110,8 +110,7 @@ def check_duplicate(args: CheckDuplicateIn) -> CheckDuplicateOut:
 
 def save_reservation(args: SaveReservationIn) -> ReservationOut:
     if args.reservation is None:
-        # TODO(김재원): draft_id 로 보관된 초안을 저장한다 (ready_to_save 일 때만). 계약은 docs/contract_changes.md
-        return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
+        return _save_from_draft(args)
     item = args.reservation.model_copy(deep=True)
     if item.owner_id != args.actor_id:
         return _error(ReservationOut, "save_reservation", args.actor_id)
@@ -148,6 +147,31 @@ def save_reservation(args: SaveReservationIn) -> ReservationOut:
                                                                after={"id": item.id}, sources=[item.source]))
     except sqlite3.Error:
         return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.TOOL_FAILURE)
+
+
+def _save_from_draft(args: SaveReservationIn) -> ReservationOut:
+    """보관된 초안으로 최초 저장. ready_to_save 가 아니면 MISSING_INFO. 저장되면 초안은 삭제한다."""
+    tool = "save_reservation"
+    try:
+        with db.connect() as conn:
+            d = drafts.load(conn, args.draft_id, args.actor_id)
+        if d is None:  # 없는 초안과 남의 초안은 구분하지 않는다 (T26)
+            return _error(ReservationOut, tool, args.actor_id)
+        if not d.ready:
+            pending = d.missing + [f"{n}(확인 필요)" for n in d.needs]
+            msg = "아직 저장할 수 없습니다. 확인할 항목: " + ", ".join(pending)
+            return ReservationOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO,
+                                  record=_record(tool, args.actor_id, False, error=msg,
+                                                 after={"draft_id": d.draft_id, "missing_fields": d.missing,
+                                                        "needs_confirmation": d.needs}))
+        result = save_reservation(SaveReservationIn(actor_id=args.actor_id, room_id=args.room_id,
+                                                    reservation=d.reservation, expected_version=args.expected_version))
+        if result.ok:
+            with db.connect() as conn:
+                drafts.delete(conn, d.draft_id)
+        return result
+    except sqlite3.Error:
+        return _error(ReservationOut, tool, args.actor_id, ErrorCode.TOOL_FAILURE)
 
 
 def persist_mock_event(actor_id: str, draft: Reservation) -> ReservationOut:
@@ -237,7 +261,21 @@ def move_reservation(args: MoveLocationIn) -> ReservationOut:
                 return ReservationOut(reservation=old, deduplicated=True,
                                       record=_record("move_reservation", args.actor_id, True))
             trip_id = old.trip_id
-            if old.location.kind == LocationKind.UNASSIGNED and args.to_room_id:
+            if old.location.kind == LocationKind.PERSONAL and args.to_room_id and trip_id is None:
+                # 개인 예약을 방으로 옮길 때 여행이 비어 있으면 방의 여행에 연결한다. 여행이 여럿이면 추측하지 않고 묻는다.
+                room_trips = sorted({r.trip_id for r in (Reservation.model_validate_json(x[0]) for x in
+                                                         conn.execute("SELECT payload FROM reservations").fetchall())
+                                     if r.location.room_id == args.to_room_id and r.trip_id})
+                if args.trip_id is not None:
+                    if args.trip_id not in room_trips:
+                        return _error(ReservationOut, "move_reservation", args.actor_id, ErrorCode.INVALID_INPUT)
+                    room_trips = [args.trip_id]
+                if len(room_trips) > 1:
+                    msg = "이 방에는 여행이 여러 개입니다. 어느 여행(" + ", ".join(room_trips) + ")에 넣을지 알려 주세요."
+                    return ReservationOut(ok=False, error=msg, error_code=ErrorCode.MISSING_INFO,
+                                          record=_record("move_reservation", args.actor_id, False, error=msg))
+                trip_id = room_trips[0] if room_trips else None
+            elif old.location.kind == LocationKind.UNASSIGNED and args.to_room_id:
                 row = conn.execute("SELECT payload FROM reservations").fetchall()
                 room_trips = [r.trip_id for r in (Reservation.model_validate_json(x[0]) for x in row)
                               if r.location.room_id == args.to_room_id and r.trip_id]
@@ -718,3 +756,4 @@ HANDLERS = {name: globals()[name] for name in (
     "list_reservations", "move_reservation", "record_reservation_action",
     "record_attendance", "get_attendance", "set_condition", "get_conditions", "set_buffer_minutes",
     "create_wait_task", "list_wait_tasks", "run_due_wait_tasks", "end_wait_task", "retry_wait_task")}
+HANDLERS.update(complete_draft=drafts.complete_draft, list_drafts=drafts.list_drafts, discard_draft=drafts.discard_draft)
