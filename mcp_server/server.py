@@ -3,7 +3,9 @@
 계약(contracts.tool_specs)의 모든 도구를 각 모듈 핸들러에 연결해 등록한다.
 MCP SDK(`mcp` 패키지, Python 3.10+)는 서버를 실제로 띄울 때만 import 한다.
 
-빌더 배포(B-1·B-3): 기본은 Streamable HTTP(0.0.0.0:$PORT/mcp, stateless·JSON 응답).
+빌더 배포(B-1·B-3): 기본은 Streamable HTTP(0.0.0.0:8000/mcp, stateless·JSON 응답).
+포트는 MCP_PORT(기본 8000)만 본다. PORT 는 플랫폼이 넣을 수 있는 이름이라 따르지 않는다(R1 반려 대응).
+DB_PATH 에 쓸 수 없으면(비 root 실행·읽기 전용 파일 시스템) 쓸 수 있는 임시 폴더로 옮겨 시작한다.
 DB 가 비어 있으면 시드를 넣고, 대기 작업 스케줄러를 같은 프로세스의 백그라운드 스레드로 띄운다.
 로컬 stdio 디버깅은 MCP_TRANSPORT=stdio.
 """
@@ -11,6 +13,9 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
+import tempfile
+from pathlib import Path
 from typing import Callable, Dict
 
 from contracts.tool_specs import TOOL_SPECS
@@ -103,6 +108,75 @@ def seed_if_empty(scenario: str | None = None) -> bool:
     return True
 
 
+DEFAULT_PORT = 8000  # 빌더 등록 창의 "컨테이너 포트"와 같아야 한다
+
+
+def listen_port() -> int:
+    """대기 포트. MCP_PORT 만 따르고, 없거나 잘못되면 8000.
+
+    빌더는 PORT 를 금지 이름으로 두고 직접 넣을 수 있다(8080 은 플랫폼 예약). 그 값을 따르면
+    등록한 8000 과 어긋나 도구 목록을 못 읽으므로 PORT 는 보지 않는다.
+    """
+    raw = os.getenv("MCP_PORT", "").strip()
+    port = DEFAULT_PORT
+    if raw:
+        try:
+            port = int(raw)
+        except ValueError:
+            log.warning("MCP_PORT 값이 숫자가 아니어서 %d 을 씁니다.", DEFAULT_PORT)
+    if os.getenv("PORT") and os.getenv("PORT") != str(port):
+        log.info("플랫폼 PORT=%s 는 쓰지 않고 %d 에서 대기합니다.", os.getenv("PORT"), port)
+    return port
+
+
+# 읽기 전용 파일 시스템이어도 Docker 는 /dev/shm 을 tmpfs 로 붙인다 (리눅스 컨테이너에서만 후보)
+SHM_DB_PATH = Path("/dev/shm/waitline/data.db") if os.name == "posix" else None
+
+
+def _writable_sqlite(path: Path) -> bool:
+    """path 에 SQLite 파일을 만들고 쓸 수 있으면 True. 확인용 테이블은 남기지 않는다."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, timeout=5)
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS _write_probe (x INTEGER)")
+            conn.execute("DROP TABLE _write_probe")
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def resolve_db_path() -> str:
+    """DB_PATH 에 쓸 수 있으면 그대로, 아니면 쓸 수 있는 임시 위치로 바꿔 DB_PATH 에 반영한다.
+
+    빌더가 비 root 사용자나 읽기 전용 파일 시스템으로 컨테이너를 띄우면 /app/var 에 쓸 수 없어
+    시작하자마자 종료됐다(R1 반려). 볼륨이 없어 어차피 재배포마다 초기화되므로 임시 위치로 충분하다.
+    """
+    wanted = Path(os.getenv("DB_PATH") or "data.db")
+    candidates = [wanted]
+    try:
+        candidates.append(Path(tempfile.gettempdir()) / "waitline" / "data.db")
+    except OSError:  # 쓸 수 있는 임시 폴더가 하나도 없으면 gettempdir() 자체가 예외를 낸다
+        pass
+    if SHM_DB_PATH is not None:
+        candidates.append(SHM_DB_PATH)
+    try:
+        candidates.append(Path.home() / ".waitline" / "data.db")
+    except (KeyError, RuntimeError):  # 홈 디렉터리가 없는 UID
+        pass
+    for path in candidates:
+        if _writable_sqlite(path):
+            if path != wanted:
+                log.warning("DB_PATH=%s 에 쓸 수 없어 %s 를 씁니다 (재시작하면 초기화될 수 있음).", wanted, path)
+            os.environ["DB_PATH"] = str(path)
+            return str(path)
+    log.error("쓸 수 있는 DB 위치를 찾지 못했습니다. DB_PATH=%s 로 시도합니다.", wanted)
+    return str(wanted)
+
+
 def serve() -> None:
     """빌더 컨테이너용 실행 진입점."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -112,10 +186,11 @@ def serve() -> None:
     if os.getenv("BE_STORE_MODE") != "team":
         log.warning("BE_STORE_MODE=team 이 아닙니다. 초안 저장·심사용 테스트 도구가 DB 를 쓰지 않습니다.")
 
+    resolve_db_path()  # build_server() 의 init_db() 가 DB_PATH 를 읽기 전에 정한다
     if transport == "stdio":
         server = build_server()
     else:
-        server = build_server(host="0.0.0.0", port=int(os.getenv("PORT", "8000")),
+        server = build_server(host="0.0.0.0", port=listen_port(),
                               stateless_http=True, json_response=True)
         _add_health_route(server)
     if os.getenv("MCP_DEBUG_TOOL") == "1":  # R1 전용 진단 도구. R2 전에 코드째 삭제한다
