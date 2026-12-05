@@ -47,6 +47,15 @@ def all_handlers() -> Dict[str, Callable]:
     return handlers
 
 
+def _annotations(spec):
+    """tools/list 의 annotations. 힌트일 뿐이며 권한 검사·동의 절차는 핸들러가 그대로 한다."""
+    from mcp.types import ToolAnnotations
+    if spec.read_only is None:
+        raise RuntimeError(f"공개 도구에 읽기/쓰기 구분이 없다: {spec.name}")
+    return ToolAnnotations(title=spec.title or spec.name, readOnlyHint=spec.read_only,
+                           destructiveHint=bool(spec.destructive))  # 미지정이면 MCP 기본값이 true 라 명시한다
+
+
 def build_server(*, use_store: bool = True, **fastmcp_kwargs):
     """fastmcp_kwargs 는 FastMCP(...) 생성자로 그대로 넘긴다 (host·port·stateless_http 등).
 
@@ -66,7 +75,7 @@ def build_server(*, use_store: bool = True, **fastmcp_kwargs):
     mcp = FastMCP("reservation-wait-agent", **fastmcp_kwargs)
     handlers = all_handlers()
     for spec in TOOL_SPECS:
-        if not spec.exposed:  # 내부용·숨김 도구는 빌더에 노출하지 않는다
+        if not spec.exposed:  # 내부용·심사용 테스트 도구는 배포 서버에 등록하지 않는다(호출도 불가)
             continue
         fn = with_actor_override(handlers[spec.name])  # BUILDER_ACTOR_ID 가 있으면 actor_id 를 서버가 덮어쓴다
 
@@ -80,7 +89,8 @@ def build_server(*, use_store: bool = True, **fastmcp_kwargs):
             tool.__doc__ = spec.description
             return tool
 
-        mcp.tool(name=spec.name, description=spec.description)(make())
+        mcp.tool(name=spec.name, title=spec.title or spec.name, description=spec.description,
+                 annotations=_annotations(spec))(make())
     return mcp
 
 
@@ -193,10 +203,8 @@ def serve() -> None:
         server = build_server(host="0.0.0.0", port=listen_port(),
                               stateless_http=True, json_response=True)
         _add_health_route(server)
-    if os.getenv("MCP_DEBUG_TOOL") == "1":  # R1 전용 진단 도구. R2 전에 코드째 삭제한다
-        from .debug_tool import register as register_debug_tool
-        register_debug_tool(server)
-        log.warning("R1 진단 도구 debug_request_info 가 켜져 있습니다. R2 전에 반드시 제거하세요.")
+    if os.getenv("MCP_DEBUG_TOOL"):  # 진단 도구는 삭제됐다. 예전 설정이 남아 있어도 아무 도구도 켜지지 않는다
+        log.warning("MCP_DEBUG_TOOL 은 더 이상 쓰이지 않습니다. 진단 도구는 등록되지 않습니다.")
 
     from .store import scheduler
     seed_if_empty()

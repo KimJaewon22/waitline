@@ -6,7 +6,7 @@
     python -m scripts.check_mcp_http URL --host-check     # 다른 Host 헤더로도 거절되지 않는지 (로컬 전용)
 
 확인 항목: GET /health, tools/list, get_context, list_reservations, calc_last_wait(R02),
-lookup_travel_time(노출된 경우), debug_request_info(켜진 경우), 같은 호출 2회 결과 일치.
+진단·심사용 테스트 도구 부재, 공개 도구 title/readOnlyHint 존재, 같은 호출 2회 결과 일치.
 릴리즈(R1·R2·R3)마다 다시 돌리고 출력을 PR·릴리즈 기록에 붙인다. 토큰·비밀값은 출력하지 않는다.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 ACTOR = "u_user"
-EXPECTED_DEBUG_ABSENT_AFTER_R1 = "debug_request_info"
+FORBIDDEN_TOOLS = {"debug_request_info", "test_set_clock", "test_reset", "test_run_due_tasks", "test_inject_event"}
 
 
 def _payload(result: Any) -> Any:
@@ -51,7 +51,7 @@ class Report:
         print(f"[{mark}] {name}" + (f" - {detail}" if detail else ""))
 
 
-async def run(base: str, host_check: bool, expect_debug: str = "either") -> int:
+async def run(base: str, host_check: bool) -> int:
     base = base.rstrip("/")
     mcp_url = base if base.endswith("/mcp") else base + "/mcp"
     root = mcp_url[: -len("/mcp")]
@@ -81,12 +81,14 @@ async def run(base: str, host_check: bool, expect_debug: str = "either") -> int:
     async with streamablehttp_client(mcp_url) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            tools = {t.name for t in (await session.list_tools()).tools}
+            listed = (await session.list_tools()).tools
+            tools = {t.name for t in listed}
             required = {"get_context", "list_reservations", "calc_last_wait"}
             rep.check("tools/list", required <= tools, f"{len(tools)}개: {', '.join(sorted(tools))}")
-            if expect_debug != "either":
-                rep.check("R1 진단 도구 노출 상태", (EXPECTED_DEBUG_ABSENT_AFTER_R1 in tools) == (expect_debug == "present"),
-                          f"expected={expect_debug}")
+            rep.check("진단·테스트 도구 0개", not (FORBIDDEN_TOOLS & tools), ", ".join(sorted(FORBIDDEN_TOOLS & tools)))
+            lacking = [t.name for t in listed if not (t.annotations and t.annotations.title
+                                                       and t.annotations.readOnlyHint is not None)]
+            rep.check("title/readOnlyHint 누락 0개", not lacking, ", ".join(lacking))
 
             async def call(name: str, args: dict) -> Any:
                 return _payload(await session.call_tool(name, {"args": {"actor_id": ACTOR, **args}}))
@@ -109,18 +111,6 @@ async def run(base: str, host_check: bool, expect_debug: str = "either") -> int:
             rep.check("calc_last_wait(R02)", isinstance(last, dict) and last.get("ok") is True,
                       json.dumps(last, ensure_ascii=False)[:300])
 
-            if "lookup_travel_time" in tools:
-                travel = await call("lookup_travel_time", {"origin": "제주공항", "destination_reservation_id": "R03"})
-                rep.check("lookup_travel_time(제주공항→R03)", isinstance(travel, dict) and travel.get("ok") is True,
-                          f"{travel.get('travel_minutes') if isinstance(travel, dict) else travel}분")
-
-            if EXPECTED_DEBUG_ABSENT_AFTER_R1 in tools:
-                info = _payload(await session.call_tool(EXPECTED_DEBUG_ABSENT_AFTER_R1, {"note": "check_mcp_http"}))
-                print("[참고] debug_request_info 결과 (R1 전용, R2 에서는 이 도구가 없어야 함):")
-                print(json.dumps(info, ensure_ascii=False, indent=2))
-            else:
-                print("[참고] debug_request_info 없음 (R2 이후 정상)")
-
     print(f"\n결과: 실패 {rep.failed}건")
     return 1 if rep.failed else 0
 
@@ -129,10 +119,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("url", nargs="?", default="http://localhost:8000")
     parser.add_argument("--host-check", action="store_true", help="다른 Host 헤더로 tools/list 를 보내 본다")
-    parser.add_argument("--expect-debug", choices=("present", "absent", "either"), default="either",
-                        help="R1=present, R2/R3=absent. 노출 상태가 다르면 실패")
     args = parser.parse_args()
-    sys.exit(asyncio.run(run(args.url, args.host_check, args.expect_debug)))
+    sys.exit(asyncio.run(run(args.url, args.host_check)))
 
 
 if __name__ == "__main__":
