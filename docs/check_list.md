@@ -31,7 +31,7 @@
 
 | 번호 | 대상 | 신청 시각 | 검수 완료 시각 | 배포 시각 | 변경 내용 |
 |---|---|---|---|---|---|
-| R1 | MCP | | | | 파이프라인 확인용 뼈대 + `debug_request_info` |
+| R1 | MCP | 12/05(토) 09:59 | (검수 중) | | 파이프라인 확인용 뼈대 + `debug_request_info`. 소스 `main`(신청 직전 1c24a83 확인), 1 vCPU · 2 GB × 1개 |
 | R2 | MCP | | | | 전 도구 포함 최종 후보 |
 | R3 | MCP | | | | 버그 수정 |
 | A1 | Agent | | | | 첫 Agent 카드 |
@@ -131,13 +131,13 @@
 - **완료 기준**: `python -m mcp_server.server` 실행 후 `http://localhost:8000/mcp`에 MCP 클라이언트가 붙어 `tools/list`가 나온다. `pytest` 전체 통과(현재 241 passed / 2 skipped 유지).
 
 ### B-2. Dockerfile·.dockerignore — 담당: 박창현 · B-P0
-- [x] 저장소 루트에 `Dockerfile` 작성 (로컬에 Docker가 없어 `docker build`는 아직 미검증): `python:3.11-slim`, `tzdata` 설치, `TZ=Asia/Seoul`, requirements 설치, `EXPOSE 8000`.
+- [x] 저장소 루트에 `Dockerfile` 작성 (로컬 Docker 29.10에서 빌드 확인, B-10): `python:3.11-slim`, `tzdata` 설치, `TZ=Asia/Seoul`, requirements 설치, `EXPOSE 8000`.
 - [x] 서버 + 스케줄러 동시 실행. **권장: 서버 프로세스 안 백그라운드 스레드.** → `scheduler.start_in_background()`. 같은 프로세스에서는 매초 `sync_clock()`을 하지 않고(시작 때 한 번), `tick()`은 잠금으로 직렬화
   - 이유: ① "컨테이너 하나 = 서버 하나" 규칙에 가장 안전하다 (프로세스 감시자 불필요) ② 한쪽만 죽고 컨테이너는 살아 있는 상태가 생기지 않는다 ③ 같은 프로세스라 SQLite 동시 쓰기 경합이 줄고, 시계(clock)도 공유한다 ④ entrypoint 스크립트(`&`로 띄우기)는 스케줄러가 죽어도 아무도 모른다.
   - 수정안: `build_server()` 이후 `threading.Thread(target=scheduler.run_forever, daemon=True).start()`. `SCHEDULER_ENABLED=0`으로 끌 수 있게 한다(테스트용). 기존 `python -m mcp_server.store.scheduler` 단독 실행은 그대로 둔다.
   - 확인할 것: `run_forever()`의 `sync_clock()`이 DB의 테스트 시각을 따라가므로, 같은 프로세스에서 `clock`을 공유할 때 MCP 도구 쪽 시각 변경과 충돌하지 않는지.
 - [x] `.dockerignore`: `.venv/`, `.git/`, `.claude/`(worktrees 포함), `.pytest_cache/`, `__pycache__/`, `data.db`, `uploads/*`(폴더는 유지), `.env`, `*.docx`, `docs/`, `tests/`. `testdata/`는 시드·판독 샘플이 런타임에 필요한지 확인 후 결정한다 (필요하면 포함).
-- **수정안 (미적용)**
+- **초안 (적용 완료 — 실제 내용은 저장소 루트 `Dockerfile`)**
   ```dockerfile
   FROM python:3.11-slim
   ENV TZ=Asia/Seoul PYTHONUNBUFFERED=1 PORT=8000 DB_PATH=/app/var/data.db BE_STORE_MODE=team
@@ -154,7 +154,8 @@
 
 ### B-3. DB 영속성과 시드 — 담당: 박창현 · B-P0
 - [x] **시작 시 DB가 비어 있으면 `db.reset_to_seed()`를 실행**한다. → `server.seed_if_empty()`: 초기 상태 4.1(R01 없는 4건, `SEED_SCENARIO`로 변경 가능). 데이터가 있으면 건드리지 않음. 지금 `init_db()`는 테이블만 만들어서 새 컨테이너는 예약 0건·방 접근 403이 된다 (P0-3에서 확인한 문제와 같다).
-- [ ] `DB_PATH`를 쓰기 가능한 절대 경로(`/app/var/data.db`)로 둔다. 빌더가 볼륨을 지원하는지 확인한다. 지원하지 않으면 **재배포·재시작마다 시드 상태로 돌아간다**고 가정한다.
+- [x] `DB_PATH`를 쓰기 가능한 절대 경로(`/app/var/data.db`)로 둔다. 빌더가 볼륨을 지원하는지 확인한다. 지원하지 않으면 **재배포·재시작마다 시드 상태로 돌아간다**고 가정한다.
+  - 확인(12/05): 빌더 MCP 등록 창·릴리즈 생성 창에 **볼륨 옵션이 없다.** → 재배포(새 컨테이너)마다 4.1 초기 상태로 돌아간다고 본다. 로컬 Docker 기준으로 같은 컨테이너 `docker restart`는 데이터 유지, 새 컨테이너는 초기화를 확인했다. 빌더의 재시작이 어느 쪽인지는 운영 중에 확인한다.
 - [ ] 심사 시나리오 검토: 재시작으로 초기화돼도 기획서 4·5장 시나리오가 처음부터 다시 실행되는지 확인한다. 초기화가 오히려 재실행 일관성(P0-4)에 유리할 수 있다. 반대로 심사위원이 등록한 예약이 중간 재시작으로 사라지면 결과가 달라지므로, 심사 기간에는 재배포하지 않는다.
 - [x] `BE_STORE_MODE=team` 필수 (Dockerfile ENV) (기본 `local_demo`는 초안 저장이 `RuntimeError`).
 - **완료 기준**: 빈 볼륨으로 띄운 컨테이너에서 `list_reservations`가 시드 예약을 돌려준다. 컨테이너 재시작 후에도 같은 결과.
@@ -177,7 +178,7 @@
 | `TZ` | 환경 변수 | `Asia/Seoul` | Dockerfile에도 지정 |
 | `DB_PATH` | 환경 변수 | `/app/var/data.db` | |
 | `BE_STORE_MODE` | 환경 변수 | `team` | |
-| `PORT` | 환경 변수 | `8000` | B-1에서 추가 |
+| `PORT` | (빌더에 넣지 않음) | — | **빌더 금지 이름**(`PORT`·`PATH`·`AGENTFLOW_*`·`KUBERNETES_*`). Dockerfile `ENV PORT=8000` 기본값 사용, 컨테이너 포트 칸에 8000 |
 | `BUILDER_ACTOR_ID` | 환경 변수 | `u_user` (seed.USER=창현. `u_me`는 시드에 없는 ID) | 결정 1: R1 동안 임시 A안 |
 | `EXTRACT_ALLOWED_DIRS` | 환경 변수 | (생략) | 필요할 때만 |
 | `EXTRACT_VISION_*`·`LLM_API_KEY` | 제외 | | 서버 vision 끔 (결정 4) |
@@ -185,6 +186,7 @@
 | `BUILDER_API_KEY`·`BE_AGENT_URL`·`BE_AGENT_TOKEN`·`BE_TEST_CONTROLS`·`EXTRACT_CACHE_DIR` | 제외 | | web 브리지·로컬 전용. `BUILDER_API_KEY`는 코드에서 읽지 않는다 |
 
 - 합계: 환경 변수 5~6개(한도 10), **시크릿 0개**(한도 5).
+- R1 빌더에 실제 입력한 값(서버·릴리즈 양쪽): `TZ`, `DB_PATH`, `BE_STORE_MODE`, `BUILDER_ACTOR_ID=u_user`, `MCP_DEBUG_TOOL=1`(R1만, R2에서 제거) — 5개, 시크릿 0개.
 - [x] `.env.example`을 위 분류로 정리하고 `PORT`·`BUILDER_ACTOR_ID`를 추가한다.
 - **완료 기준**: 빌더 등록 창에 넣을 값 목록이 확정되고, 시크릿 값은 어디에도 커밋되지 않는다.
 
@@ -211,20 +213,25 @@
 - **완료 기준**: TODO 0개. 기획서 4.1 (1)~(7) 입력 각각에 대응하는 도구가 지시문에 있다.
 
 ### B-10. 로컬 검증 — 담당: 박창현 · B-P0 (빌더 등록 직전)
-- [ ] `docker build -t be-agent-mcp .` → `docker run -p 8000:8000 be-agent-mcp`
-- [ ] MCP Inspector(`npx @modelcontextprotocol/inspector`) 또는 `scripts/`에 간단한 클라이언트 스크립트(`mcp.client.streamable_http`)로 `http://localhost:8000/mcp`에 연결한다.
-- [ ] 확인: `tools/list`, 대표 호출 `list_reservations`, `calc_last_wait`, `lookup_travel_time`. 컨테이너를 1분 이상 띄워 스케줄러 로그가 도는지 확인한다.
-- [ ] 컨테이너 재시작(`docker restart`) 후 시드가 복구되는지 확인한다 (B-3).
-- [ ] `docker run --network none`에서 대표 호출이 동작하는지 확인한다 (B-8).
-- [ ] 다른 Host 헤더로 호출해도 거절되지 않는지 확인한다 (B-1 Host 점검).
-- [ ] 포트는 **8000**을 쓴다. 8080은 플랫폼 예약이라 지정할 수 없다.
+- [x] `docker build -t be-agent-mcp .` → `docker run -p 8000:8000 be-agent-mcp`
+- [x] MCP Inspector(`npx @modelcontextprotocol/inspector`) 또는 `scripts/`에 간단한 클라이언트 스크립트(`mcp.client.streamable_http`)로 `http://localhost:8000/mcp`에 연결한다. → `scripts/check_mcp_http.py`
+- [x] 확인: `tools/list`, 대표 호출 `list_reservations`, `calc_last_wait`, `lookup_travel_time`. 컨테이너를 1분 이상 띄워 스케줄러 로그가 도는지 확인한다.
+  - `lookup_travel_time`은 노출 도구가 아니라 `calc_travel_feasibility`(R03·제주공항·17:00 → margin 50분, 출처 테스트 응답)로 확인했다. 실제 외부 API는 검증 대상 아님.
+  - 스케줄러는 `scripts/check_mcp_lifecycle.py exercise`로 1분 뒤 대기 작업이 실제 시계로 실행되는 것까지 확인 (**DB를 초기화하므로 운영 서버에는 쓰지 않는다**).
+- [x] 컨테이너 재시작(`docker restart`) 후 시드가 복구되는지 확인한다 (B-3). → 같은 컨테이너 재시작 시 이동·대기 작업까지 유지(`verify-persistence`), 새 컨테이너는 4.1 초기 상태.
+- [x] `docker run --network none`에서 대표 호출이 동작하는지 확인한다 (B-8).
+- [x] 다른 Host 헤더로 호출해도 거절되지 않는지 확인한다 (B-1 Host 점검). → `--host-check`
+- [x] 포트는 **8000**을 쓴다. 8080은 플랫폼 예약이라 지정할 수 없다.
+- 결과(12/05): 커밋만으로 만든 이미지(`git archive`) 기준 HTTP 점검 실패 0건. 117c4b4에서 pytest 321 passed / 2 skipped, 병합된 main 1c24a83에서 326 passed / 2 skipped·이미지 점검 실패 0건. 진단 도구는 query·헤더의 가짜 토큰이 가려져 나오는 것까지 확인, `MCP_DEBUG_TOOL` 미설정 시 `--expect-debug absent` 통과(R2 조건).
 - **완료 기준**: 위 항목이 모두 통과하고, 호출 결과를 캡처해 이 문서나 PR에 붙인다. 검증 스크립트는 저장소에 남겨 릴리즈마다 다시 쓴다.
 
 ### B-11. 빌더 등록 — 담당: 박창현 (Slug 후보는 정우진, 확정은 팀 투표) · B-P0
-- [ ] **Slug를 팀이 먼저 확정**한다 (등록 후 변경·재사용 불가). 영문 소문자·숫자·하이픈 3~40자. 예: `reservation-wait-agent`.
-- [ ] 저장소 접근: 현재 `github.com/KimJaewon22/be-xx-agent`. 비공개면 PAT(읽기 전용, 이 저장소만, 만료일은 결과 발표 이후)를 발급해 등록 창에만 넣는다. **토큰은 코드·문서·커밋·채팅에 쓰지 않는다.**
+- [x] **Slug를 팀이 먼저 확정**한다 (등록 후 변경·재사용 불가). 영문 소문자·숫자·하이픈 3~40자. 예: `reservation-wait-agent`. → **`waitline-mcp`로 등록 완료**(12/05, 이름 Waitline MCP).
+- [x] 저장소 접근: 현재 `github.com/KimJaewon22/be-xx-agent`. 비공개면 PAT(읽기 전용, 이 저장소만, 만료일은 결과 발표 이후)를 발급해 등록 창에만 넣는다. **토큰은 코드·문서·커밋·채팅에 쓰지 않는다.** → 저장소가 공개로 바뀌어 **PAT 없이 등록**.
+  - 저장소 이름이 `waitline`으로 바뀌었다. 빌더에는 옛 주소(`be-xx-agent.git`)로 등록돼 있고 지금은 GitHub 리디렉션으로 동작한다. 같은 이름 저장소가 새로 생기면 끊기므로 R2 때 빌더 Git URL을 `https://github.com/KimJaewon22/waitline.git`으로 바꾼다.
 - [ ] 배포 브랜치: 병합된 main 기준(P2 브랜치 정리와 연결). 제출 마감 이후에는 이 브랜치에 push하지 않는다 (빌더가 자동 재빌드하는지도 확인).
-- [ ] 운영자 검수 제출 → "운영 중" 확인 → Agent에서 MCP 선택.
+  - 브랜치/ref는 `main`으로 등록. 릴리즈는 고정 커밋이 아니라 브랜치 기준이라, **빌드 시점의 main이 들어간다.** 자동 재빌드 여부는 아직 미확인.
+- [ ] 운영자 검수 제출 → "운영 중" 확인 → Agent에서 MCP 선택. → 검수 제출 완료(R1, 12/05 09:59). 배포는 검수 통과 후(배포부터 시간당 과금).
 - **완료 기준**: MCP 서버 상태가 "운영 중"이고 Agent 편집 화면에서 선택된다.
 
 ### 빌더 배포 담당 요약
@@ -290,6 +297,8 @@
 - [ ] 정한 구조를 기획서 3.2·3.3·4장에 반영하도록 기획 담당에게 전달
 - [ ] **cs@aifactory.page 문의 (가장 먼저)** (정우진): ① 공급자 자격 승인이 필요한지와 소요 시간 ② 심사위원이 실행하려면 마켓플레이스 상품 등록이 필요한지 ③ 운영자 검수 영업시간(주말 포함)과 평균 소요 시간. 답변을 이 문서에 기록한다.
 - [ ] 릴리즈 생성 창에서 자원 종류·단가와 무상 토큰 한도를 확인하고, 서버 + Agent 합산 비용을 결과 발표까지로 계산한다 (박창현).
+  - 확인(12/05): 자원은 1 vCPU·2 GB ~ 32 vCPU·128 GB 10단계, 자원 수(컨테이너 개수) 기본 1. **단가는 화면에 없다**("배포한 뒤 실행한 시간만큼 부과"만 표시). 단가 확인 경로가 필요하다.
+  - 자원 수는 **반드시 1**: SQLite가 컨테이너 안에 있어 2개 이상이면 데이터·스케줄러가 갈라진다.
 - [ ] Agent 카드의 지시문 길이 한도와 MCP 도구 선택 수 제한을 확인한다 (김건). 한도가 작으면 P0-2-1 노출 도구 수와 P0-2-5·6 지시문 길이를 줄인다.
 - [ ] 빌더 계정: 4명 모두 조직 초대 → 비밀번호 설정 링크를 기한 안에 완료한다 (초대는 김재원, 링크 기한이 있으니 바로). Marketplace 관리는 현재 비활성(공급자 자격 미승인) → ①번 문의와 연결.
 
