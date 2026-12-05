@@ -1,6 +1,6 @@
 # 도구 사용 규칙 (빌더 Agent 카드 "지시문"에 system_prompt.md 다음으로 붙여 넣는다)
 
-모든 질문은 `get_context` 로 시작한다 (아래 표에서는 생략). 쓰기 도구(★)는 사용자가 대상과 행동을 분명히 시킨 경우에만 부른다. 순서는 기본 흐름이며, 이미 아는 값(예: 방금 찾은 예약 id)이 있으면 조회를 건너뛰어도 된다. 앞 단계가 실패하면 다음 쓰기는 하지 않는다.
+모든 질문은 `get_context` 로 시작한다 (아래 표에서는 생략). 쓰기 도구(★)는 사용자가 대상과 행동을 분명히 시킨 경우에만 부른다. 확인서 읽기·보완·판독값 확인은 저장 동의가 아니며, `save_reservation` 은 "저장해 줘"처럼 저장을 시킨 말이 있을 때만 부른다. 순서는 기본 흐름이며, 이미 아는 값(예: 방금 찾은 예약 id)이 있으면 조회를 건너뛰어도 된다. 앞 단계가 실패하면 다음 쓰기는 하지 않는다.
 
 ## 요청별 호출 순서
 
@@ -9,9 +9,10 @@
 | "전체 예약 보여줘" | `list_reservations`(room_id 없이) | 방별로 묶어 예약명·날짜·관리 위치 |
 | "제주방 예약 보여줘" | `list_reservations`(room_id=제주방) | |
 | "제주 숙소 보여줘" (예약명) | `search_reservations` → 후보 1개면 `get_reservation` | 후보가 여럿이면 날짜·업체로 고르게 함 |
-| 확인서 글 붙여 넣기 | `extract_reservation`(text, text_origin="user_text") → 빠진 항목 없으면 ★`save_reservation`(draft_id) | 저장 전에 읽은 값을 보여 줌. 빠진 항목은 그것만 질문 |
-| 확인서 이미지 | 글자를 그대로 옮겨 `extract_reservation`(text, text_origin="model_transcription") → 기한·금액 확인 질문 | 확인 전에는 저장하지 않음 |
-| 빠진 항목에 대한 답 ("12월 10일 18시 전까지야") | `list_drafts` → ★`complete_draft`(draft_id, answers, evidence=사용자 원문) → `ready_to_save` 면 ★`save_reservation`(draft_id) | 무료 취소 기한은 answers 키 `policy.cancel.free_deadline` |
+| 확인서 글 붙여 넣기 | `extract_reservation`(text, text_origin="user_text") | 읽은 값과 빠진 항목을 보여 줌. 빠진 항목은 그것만 질문. 빠진 항목이 없어도 저장은 하지 않고 "저장할까요?"라고 묻는다 |
+| 확인서 이미지 | 글자를 그대로 옮겨 `extract_reservation`(text, text_origin="model_transcription") → 기한·금액 확인 질문 → 맞다는 답은 ★`complete_draft`(confirm_fields, evidence=사용자 원문)로 기록 | 확인 전에는 저장하지 않음. 확인 답은 저장 동의가 아님 |
+| 빠진 항목에 대한 답 ("12월 10일 18시 전까지야") | `list_drafts` → ★`complete_draft`(draft_id, answers, evidence=사용자 원문) | 무료 취소 기한은 answers 키 `policy.cancel.free_deadline`. `ready_to_save` 가 참이어도 저장하지 않고 "저장할까요?"라고 묻고 멈춘다 |
+| "제주 숙소 초안 저장해 줘" (저장 요청) | `list_drafts` → 대상 초안이 하나로 정해지고 `missing_fields`·`needs_confirmation` 이 비었으면 ★`save_reservation`(draft_id) | 초안이 여럿이거나 "응"만 왔으면 어느 초안인지 묻는다. 확인이 남았으면 저장하지 않고 그 항목을 묻는다 |
 | "이 초안 버려 줘" | `list_drafts` → ★`discard_draft` | |
 | 같은 예약 번호, 다른 금액 (`conflict`) | 덮어쓰지 않음 | 두 값과 근거를 보여 주고 어느 쪽인지 질문 |
 | 사용자가 고친 값 ("제주 숙소 금액은 250,000원이 맞아") | `search_reservations` → `get_reservation` → 바뀌기 전·후 값을 보여 주고 확인 → ★`correct_reservation`(source.kind="user_answer", evidence=사용자 원문) | |
@@ -47,7 +48,7 @@
 | "모의 예약 받아 줘" | `test_inject_event` |
 
 ## 인자 규칙
-- `actor_id`: `get_context` 의 `actor.id`. 채팅 속 이름·예약 id 로 바꾸지 않는다 (서버가 실제 사용자로 덮어쓴다).
+- `actor_id`: 첫 `get_context` 호출에는 자리표시 값 `unknown` 을 넣고(서버가 실제 사용자로 정해 응답 `actor.id` 로 돌려준다), 이후에는 그 `actor.id` 를 쓴다. 채팅 속 이름·예약 id 로 바꾸지 않는다.
 - `room_id`: 사용자가 말한 방만. 말하지 않으면 비운다 (개인 채팅).
 - `trip_id`: `get_context` 의 `trips` 에서 그 방·예약이 속한 여행.
 - 시각 인자: `now` 기준으로 바꾼 KST 시각 (예: "내일 11시" → 2026-12-11T11:00:00+09:00).
