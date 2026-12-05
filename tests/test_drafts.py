@@ -8,7 +8,7 @@ import pytest
 from contracts import clock, seed
 from contracts.models import LocationKind, SourceKind
 from contracts.tool_specs import (CompleteDraftIn, DiscardDraftIn, ErrorCode, ExtractIn, ListDraftsIn,
-                                  MoveLocationIn, ReservationIdIn, SaveReservationIn)
+                                  ListReservationsIn, MoveLocationIn, ReservationIdIn, SaveReservationIn)
 from mcp_server.calc.data import get_data_source, set_data_source
 from mcp_server.calc.tools import calc_impact
 from mcp_server.extract.tools import extract_reservation
@@ -96,6 +96,46 @@ def test_missing_then_complete_then_save_then_move_into_jeju_room(env):
     assert moved.ok and moved.reservation.trip_id == seed.TRIP_JEJU
     impact = calc_impact(ReservationIdIn(actor_id=U, room_id="G01", reservation_id="R02"))
     assert rid in impact.affected_reservation_ids
+
+
+def _count(actor=U):
+    out = all_handlers()["list_reservations"](ListReservationsIn(actor_id=actor))
+    assert out.ok
+    return len(out.reservations), {r.id: r for r in out.reservations}
+
+
+def test_demo_flow_reservation_counts_4_4_4_5_5(env):
+    """4.1(3)~(4) 시연: 핸들러를 직접 불러 단계마다 예약 수를 센다 (MCP·LLM 을 거치지 않는다)."""
+    h = all_handlers()
+    n0, before = _count()
+    assert n0 == 4 and "R01" not in before  # 시작: R01 없는 4건
+
+    out = h["extract_reservation"](ExtractIn(actor_id=U, text=MISSING_TEXT, text_origin="user_text", conversation_id="c1"))
+    assert out.draft_id and out.missing_fields == ["policy.cancel"]
+    assert _count()[0] == 4  # 추출만으로는 예약이 생기지 않는다
+
+    done = h["complete_draft"](CompleteDraftIn(actor_id=U, draft_id=out.draft_id, evidence="12월 10일 18시 전까지야",
+                                               answers={"policy.cancel.free_deadline": FREE}))
+    assert done.ready_to_save
+    assert _count()[0] == 4  # 저장 가능해져도 save_reservation 전까지는 4건
+
+    saved = h["save_reservation"](SaveReservationIn(actor_id=U, draft_id=out.draft_id))
+    assert saved.ok
+    rid = saved.reservation.id
+    n2, after_save = _count()
+    assert n2 == 5 and after_save[rid].location.kind == LocationKind.PERSONAL
+    got = h["get_reservation"](ReservationIdIn(actor_id=U, reservation_id=rid)).reservation
+    free = next(t for t in got.policy.cancel if t.fee_krw == 0)
+    assert free.source.kind == SourceKind.USER_ANSWER and "18시" in free.source.evidence  # 보완한 기한의 출처
+
+    moved = h["move_reservation"](MoveLocationIn(actor_id=U, reservation_id=rid, to_room_id="G01"))
+    assert moved.ok and moved.reservation.id == rid and moved.reservation.trip_id == seed.TRIP_JEJU
+    n3, after_move = _count()
+    assert n3 == 5 and set(after_move) == set(after_save)  # 예약 ID 그대로, 총 5건
+    assert after_move[rid].location.kind == LocationKind.ROOM and after_move[rid].location.room_id == "G01"
+
+    impact = h["calc_impact"](ReservationIdIn(actor_id=U, room_id="G01", reservation_id="R02"))
+    assert rid in impact.affected_reservation_ids  # 체험 R02 영향 대상에 새 숙소 포함
 
 
 def test_complete_rejects_inconsistent_answers_and_keeps_draft(env):

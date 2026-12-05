@@ -522,11 +522,11 @@ def _t(name: str, area: Area, desc: str, i: Type[BaseModel], o: Type[BaseModel],
 
 TOOL_SPECS: List[ToolSpec] = [
     # 자료 분석
-    _t("extract_reservation", Area.EXTRACT, "예약 확인서(PDF 파일 경로 또는 글)에서 날짜·인원·금액·취소/인원 추가 규정을 읽어 초안을 만든다. 확인서를 붙여 넣거나 올렸을 때 쓴다. 이미지는 보이는 글자를 그대로 옮겨 text 로 넘기고 text_origin='model_transcription' 을 준다. draft_id·빠진 항목(missing_fields)·확인할 항목(needs_confirmation)을 돌려준다. 저장은 하지 않는다.", ExtractIn, ExtractOut, "extract", "T01 T02 T03 T04 T17"),
+    _t("extract_reservation", Area.EXTRACT, "예약 확인서(PDF 파일 경로 또는 글)에서 날짜·인원·금액·취소/인원 추가 규정을 읽어 초안을 만든다. 확인서를 붙여 넣거나 올렸을 때 쓴다. 이미지는 보이는 글자를 그대로 옮겨 text 로 넘기고 text_origin='model_transcription' 을 준다. draft_id·빠진 항목(missing_fields)·확인할 항목(needs_confirmation)을 돌려준다. 저장은 하지 않으며, 빠진 항목이 없어도 저장은 사용자가 시킬 때 save_reservation 으로 한다.", ExtractIn, ExtractOut, "extract", "T01 T02 T03 T04 T17"),
     _t("parse_event", Area.EXTRACT, "예약 이벤트·변경 통지를 예약 초안으로 해석", ParseEventIn, ExtractOut, "extract", "T05 T06 T17", exposed=False),
     # 예약 관리
     _t("check_duplicate", Area.RESERVATION, "예약 초안의 중복·변경·충돌 판정", CheckDuplicateIn, CheckDuplicateOut, "store", "T04 T06 T17", exposed=False),
-    _t("save_reservation", Area.RESERVATION, "예약을 처음 저장한다. 초안은 draft_id 로 저장한다(빠진 항목이 남아 있으면 MISSING_INFO). 같은 예약은 다시 만들지 않고, 같은 예약 번호인데 금액·규정이 다르면 덮어쓰지 않고 CONFLICT 를 돌려준다. 사용자가 저장을 시켰을 때만 쓴다.", SaveReservationIn, ReservationOut, "store", "T01 T02 T04 T06 T17 T27"),
+    _t("save_reservation", Area.RESERVATION, "예약을 처음 저장한다. 초안은 draft_id 로 저장한다(빠진 항목이 남아 있으면 MISSING_INFO). 같은 예약은 다시 만들지 않고, 같은 예약 번호인데 금액·규정이 다르면 덮어쓰지 않고 CONFLICT 를 돌려준다. 사용자가 저장을 시켰을 때만 쓴다. 초안 보완·판독값 확인·ready_to_save 만으로는 부르지 않는다.", SaveReservationIn, ReservationOut, "store", "T01 T02 T04 T06 T17 T27"),
     _t("correct_reservation", Area.RESERVATION, "이미 저장된 예약의 값을 고친다. 사용자가 금액·기한 등을 바로잡아 줄 때 쓰고, source 에 출처(사용자 답변이면 kind='user_answer', evidence=사용자 원문)를 남긴다. 저장 전 초안은 complete_draft 를 쓴다.", CorrectReservationIn, ReservationOut, "store", "T03 T04 T16"),
     _t("get_reservation", Area.RESERVATION, "예약 1건의 상세(날짜·인원·금액·규정·관리 위치·근거)를 돌려준다. 예약 id 를 알 때 쓴다. 이름만 알면 search_reservations 를 먼저 쓴다. 권한이 없으면 거절된다.", ReservationIdIn, ReservationOut, "store", "T01 T09 T10 T26"),
     _t("list_reservations", Area.RESERVATION, "현재 사용자가 볼 수 있는 예약 목록을 돌려준다. room_id 를 비우면 개인 예약과 사용자가 속한 모든 방의 예약('전체 예약'), room_id 를 주면 그 방의 예약만. trip_id 로 한 여행만 볼 수도 있다.", ListReservationsIn, ListReservationsOut, "store", "T08 T09 T10 T26"),
@@ -558,10 +558,10 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("send_card", Area.CHAT, "방에 예약 카드(기한·비용 요약)를 보낸다. 같은 카드는 다시 보내지 않는다. 사용자가 방에 공유해 달라고 했을 때만 쓴다. 카카오톡 발송이 아니라 서비스 안의 방 메시지다.", SendCardIn, ChatOut, "chat", "T05 T07 T12 T13 T14 T21"),
     _t("send_message", Area.CHAT, "방 또는 방 구성원에게 질문·알림 글을 보낸다(예: 민수에게 답을 앞당겨 달라고 요청). 같은 내용은 다시 보내지 않는다. 사용자가 보내 달라고 했을 때만 쓴다. 카카오톡 발송이 아니라 서비스 안의 방 메시지다.", SendMessageIn, ChatOut, "chat", "T05 T19 T21"),
     # 빌더용 추가: 컨텍스트·검색·초안
-    _t("get_context", Area.CHAT, "지금 시각(now, 심사용 테스트 시각이면 is_test_clock=참), 현재 사용자, 볼 수 있는 방 목록, 방별 여행·예약 목록을 돌려준다. 모든 질문에서 가장 먼저 부른다. '오늘·내일' 같은 말은 이 now 기준으로 바꾼다.", Actor, ContextOut, "chat", "T26"),
+    _t("get_context", Area.CHAT, "지금 시각(now, 심사용 테스트 시각이면 is_test_clock=참), 현재 사용자, 볼 수 있는 방 목록, 방별 여행·예약 목록을 돌려준다. 모든 질문에서 가장 먼저 부른다. 첫 호출에는 사용자를 알 수 없어 actor_id 에 자리표시 값을 넣고, 실제 사용자는 서버가 정해 응답의 actor 로 돌려준다. '오늘·내일' 같은 말은 이 now 기준으로 바꾼다.", Actor, ContextOut, "chat", "T26"),
     _t("list_room_members", Area.CHAT, "방 구성원 목록을 돌려준다. name_query 로 사람 이름('민수')을 사용자 id 로 바꿀 때 쓴다. 그 방 구성원만 조회할 수 있다.", ListRoomMembersIn, MembersOut, "chat", "T26"),
     _t("search_reservations", Area.RESERVATION, "예약 이름으로 볼 수 있는 예약을 찾는다(예: '제주 숙소'). 같은 이름이 여럿이면 날짜·업체로 구분할 수 있게 후보를 모두 돌려준다. id 를 모를 때 다른 도구보다 먼저 쓴다.", SearchReservationsIn, ListReservationsOut, "store", "T10 T26"),
-    _t("complete_draft", Area.RESERVATION, "보관 중인 초안의 빠진 항목을 사용자 답으로 채운다(출처: 사용자 답변). 무료 취소 기한은 answers 키 'policy.cancel.free_deadline'. 채운 뒤 ready_to_save 가 참이면 save_reservation(draft_id) 로 저장한다. 이미 저장된 예약을 고칠 때는 correct_reservation 을 쓴다.", CompleteDraftIn, DraftOut, "store", "T03"),
+    _t("complete_draft", Area.RESERVATION, "보관 중인 초안의 빠진 항목을 사용자 답으로 채운다(출처: 사용자 답변). 무료 취소 기한은 answers 키 'policy.cancel.free_deadline'. 이미 확인한 판독값은 confirm_fields 로 기록한다. ready_to_save 가 참이어도 '저장할 수 있다'는 뜻일 뿐 저장 동의가 아니다. 저장은 사용자가 그 초안의 저장을 시킬 때만 save_reservation(draft_id) 로 한다. 이미 저장된 예약을 고칠 때는 correct_reservation 을 쓴다.", CompleteDraftIn, DraftOut, "store", "T03"),
     _t("list_drafts", Area.RESERVATION, "현재 사용자가 보완 중인 예약 초안 목록(draft_id·예약명·빠진 항목)을 돌려준다. 사용자의 말이 앞선 질문에 대한 답처럼 보일 때(예: '18시 전까지야') 어느 초안의 답인지 찾는 데 쓴다.", ListDraftsIn, DraftListOut, "store", "T03"),
     _t("discard_draft", Area.RESERVATION, "보관 중인 예약 초안을 버린다. 사용자가 잘못 읽힌 초안을 버려 달라고 할 때만 쓴다. 저장된 예약은 지우지 않는다.", DiscardDraftIn, DraftOut, "store", "T03"),
     # 심사용 테스트 도구 (설명 첫머리에 [심사용 테스트 기능] 표기)
