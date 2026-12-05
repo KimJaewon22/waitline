@@ -1,0 +1,38 @@
+# 이미지에 넣지 않을 것 (B-2). 비밀값·로컬 DB·개발 도구는 절대 넣지 않는다.
+.git/
+.github/
+.claude/
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.cache/
+output/
+
+# 비밀값·로컬 데이터
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.key
+*.pem
+*.p12
+*secret*.json
+credentials*.json
+uploads/*
+
+# 런타임에 쓰지 않는 문서·테스트·웹 시연 화면
+docs/
+tests/
+web/
+*.docx
+*.zip
+*.patch
+conftest.py
+pytest.ini
+
+# testdata/ 는 포함한다: mcp_server/chat/service.py 가 시드 확인서(testdata/R01 등)를 읽는다.

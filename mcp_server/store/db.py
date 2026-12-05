@@ -82,6 +82,19 @@ def load_clock_override() -> datetime | None:
     return datetime.fromisoformat(row[0]) if row and row[0] else None
 
 
+def is_empty() -> bool:
+    """사용자가 한 명도 없으면 새 DB 로 본다 (시드 전 상태)."""
+    with connect() as conn:
+        return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+
+
+def counts() -> dict:
+    """상태 확인용 건수 (GET /health)."""
+    with connect() as conn:
+        return {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("users", "rooms", "reservations", "wait_tasks")}
+
+
 def reset_to_seed() -> None:
     """contracts.seed 기준으로 초기화 (웹 테스트 도구에서 호출)."""
     init_db(str(_path))
