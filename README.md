@@ -31,7 +31,7 @@ python -m mcp_server.store.scheduler # 웹 시연(web/app.py)과 함께 쓸 때�
 - 빌더 등록 창에 넣을 환경 변수는 `.env.example` 의 "빌더 MCP 서버" 절 (5개, 시크릿 0개).
 - 배포 확인: `python -m scripts.check_mcp_http <배포 주소>` (로컬은 인자 없이, Host 점검은 `--host-check`).
   릴리즈(R1·R2·R3)마다 다시 돌리고 출력을 릴리즈 기록에 붙인다.
-- R1 진단 도구 `debug_request_info` 는 `MCP_DEBUG_TOOL=1` 일 때만 켜진다. R2 전에 `mcp_server/debug_tool.py` 와 등록 코드를 삭제한다.
+- 배포 서버(tools/list)에는 진단 도구와 심사용 테스트 도구(`test_set_clock`·`test_reset`·`test_run_due_tasks`·`test_inject_event`)를 등록하지 않는다. `MCP_DEBUG_TOOL` 설정은 더 이상 아무 효과가 없다. 테스트 도구 핸들러는 로컬 테스트에서 직접 호출할 때만 쓴다.
 
 ## 폴더와 담당
 | 폴더 | 내용 | 담당 |

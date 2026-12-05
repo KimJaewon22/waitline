@@ -1,6 +1,7 @@
 """B-10 실제 HTTP/스케줄러/재시작 검증. 반드시 격리된 테스트 서버에만 사용한다.
 
-exercise는 test_reset(5.x)으로 테스트 DB를 초기화하고 실제 1분을 기다린다.
+exercise는 SEED_SCENARIO=5.x 로 새로 띄운 빈 DB 의 격리 서버를 전제로 한다(테스트 도구는 MCP 로 노출되지 않는다).
+--db-path 로 서버의 DB 파일을 알려 주면 저장된 테스트 시각만 해제하고 실제 1분을 기다린다.
 서버/컨테이너를 재시작한 뒤 verify-persistence로 저장 결과를 다시 비교한다.
 예: python -m scripts.check_mcp_lifecycle exercise --test-instance --url http://127.0.0.1:8000
     python -m scripts.check_mcp_lifecycle verify-persistence --test-instance --url http://127.0.0.1:8000
@@ -35,7 +36,6 @@ async def run(args) -> None:
                 return body
 
             if args.phase == "exercise":
-                await call("test_reset", scenario="5.x")
                 original = (await call("get_reservation", reservation_id="R01"))["reservation"]
                 moved = (await call("move_reservation", reservation_id="R01", to_room_id="G01"))["reservation"]
                 for field in ("id", "source", "policy", "trip_id"):
@@ -48,7 +48,9 @@ async def run(args) -> None:
 
                 # Disable the test clock through the actual MCP tool. Polling list_wait_tasks
                 # does not tick the scheduler; only the server's background thread can finish it.
-                await call("test_set_clock", at=None)
+                from mcp_server.store import db  # 서버와 같은 DB 파일의 테스트 시각만 해제한다 (MCP 도구 없음)
+                db.init_db(str(args.db_path))
+                db.save_clock_override(None)
                 context = await call("get_context")
                 assert context["is_test_clock"] is False
                 due = datetime.fromisoformat(context["now"]) + timedelta(minutes=1)
@@ -93,6 +95,7 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--test-instance", action="store_true", required=True,
                         help="테스트 DB 초기화를 허용한 격리 서버임을 명시")
+    parser.add_argument("--db-path", type=Path, required=True, help="격리 서버가 쓰는 DB 파일 (exercise 에서 테스트 시각 해제용)")
     parser.add_argument("--state-file", type=Path, default=Path("output/mcp-lifecycle.json"))
     args = parser.parse_args()
     asyncio.run(run(args))

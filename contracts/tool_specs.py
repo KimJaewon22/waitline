@@ -37,7 +37,11 @@ class ToolSpec(BaseModel):
     output_model: Type[BaseModel]
     owner: str  # extract / store / calc / chat
     tests: List[str] = []  # 관련 T번호
-    exposed: bool = True  # False 면 빌더(MCP tools/list)에 노출하지 않는다. 테스트·내부 호출에는 영향 없음
+    exposed: bool = True  # False 면 빌더(MCP tools/list)에 등록하지 않아 호출도 못 한다. 로컬 테스트의 직접 호출에는 영향 없음
+    # tools/list 의 title·annotations. 힌트일 뿐 권한 검사·동의 절차를 대체하지 않는다 (검사는 핸들러가 한다)
+    title: str = ""
+    read_only: Optional[bool] = None  # 상태를 바꾸지 않으면 True (조회·검색·계산)
+    destructive: bool = False  # 삭제하거나 다른 사람에게 정보를 공개하면 True
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -528,14 +532,14 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("check_duplicate", Area.RESERVATION, "예약 초안의 중복·변경·충돌 판정", CheckDuplicateIn, CheckDuplicateOut, "store", "T04 T06 T17", exposed=False),
     _t("save_reservation", Area.RESERVATION, "예약을 처음 저장한다. 초안은 draft_id 로 저장한다(빠진 항목이 남아 있으면 MISSING_INFO). 같은 예약은 다시 만들지 않고, 같은 예약 번호인데 금액·규정이 다르면 덮어쓰지 않고 CONFLICT 를 돌려준다. 사용자가 저장을 시켰을 때만 쓴다. 초안 보완·판독값 확인·ready_to_save 만으로는 부르지 않는다.", SaveReservationIn, ReservationOut, "store", "T01 T02 T04 T06 T17 T27"),
     _t("correct_reservation", Area.RESERVATION, "이미 저장된 예약의 값을 고친다. 사용자가 금액·기한 등을 바로잡아 줄 때 쓰고, source 에 출처(사용자 답변이면 kind='user_answer', evidence=사용자 원문)를 남긴다. 저장 전 초안은 complete_draft 를 쓴다.", CorrectReservationIn, ReservationOut, "store", "T03 T04 T16"),
-    _t("get_reservation", Area.RESERVATION, "예약 1건의 상세(날짜·인원·금액·규정·관리 위치·근거)를 돌려준다. 예약 id 를 알 때 쓴다. 이름만 알면 search_reservations 를 먼저 쓴다. 권한이 없으면 거절된다.", ReservationIdIn, ReservationOut, "store", "T01 T09 T10 T26"),
+    _t("get_reservation", Area.RESERVATION, "예약 1건의 상세(날짜·인원·금액·규정·관리 위치·근거)를 돌려준다. 예약 id 를 알 때 쓴다. 이름만 알면 search_reservations 로 id 를 찾을 수 있다. 권한이 없으면 거절된다.", ReservationIdIn, ReservationOut, "store", "T01 T09 T10 T26"),
     _t("list_reservations", Area.RESERVATION, "현재 사용자가 볼 수 있는 예약 목록을 돌려준다. room_id 를 비우면 개인 예약과 사용자가 속한 모든 방의 예약('전체 예약'), room_id 를 주면 그 방의 예약만. trip_id 로 한 여행만 볼 수도 있다.", ListReservationsIn, ListReservationsOut, "store", "T08 T09 T10 T26"),
     _t("move_reservation", Area.RESERVATION, "예약의 관리 위치를 바꾼다(개인 ↔ 방, 분류 대기 → 방). 예약을 복사하지 않아 예약 번호·이력이 유지된다. 옮기면 그 방 구성원 모두가 보게 되므로 사용자가 옮기라고 했을 때만 쓰고, 공개 대상을 함께 알린다.", MoveLocationIn, ReservationOut, "store", "T05 T06 T07 T26 T27"),
     _t("record_reservation_action", Area.RESERVATION, "예약 처리 상황을 기록만 한다: 관리 페이지 안내(guide_management_page), 취소 의사(cancel_intent), 사용자 완료 보고(user_reported_done), 확인서 근거(confirmation_evidence). 업체에 실제로 취소·결제하지 않는다.", ActionIn, ActionOut, "store", "T25"),
     # 참석·조건
-    _t("record_attendance", Area.ATTENDANCE, "여행 참석 상태(yes·no·pending)와 답변 예정 시각을 기록한다. '민수 답이 내일 11시로 늦어졌어'는 status='pending' 을 유지하고 expected_reply_at 만 바꾼다. 답변 예정 시각이 지나도 불참으로 바꾸지 않는다. 기록 뒤에는 calc_impact 로 영향을 확인한다.", RecordAttendanceIn, AttendanceOut, "store", "T11 T12 T20"),
+    _t("record_attendance", Area.ATTENDANCE, "여행 참석 상태(yes·no·pending)와 답변 예정 시각을 기록한다. '민수 답이 내일 11시로 늦어졌어'는 status='pending' 을 유지하고 expected_reply_at 만 바꾼다. 답변 예정 시각이 지나도 불참으로 바꾸지 않는다. 기록 뒤 영향은 calc_impact 로 계산할 수 있다.", RecordAttendanceIn, AttendanceOut, "store", "T11 T12 T20"),
     _t("get_attendance", Area.ATTENDANCE, "여행의 참석 현황(확정·미정·불참과 각자의 답변 예정 시각)을 돌려준다. '누가 아직 답 안 했어?'에 쓴다.", TripIdIn, AttendanceOut, "store", "T11 T12 T13 T20"),
-    _t("set_condition", Area.ATTENDANCE, "여행 진행 조건을 기록한다: 최소 인원(min_headcount), 필수 참석자(required_person, 예: '민수가 못 가면 안 가'). 사용자가 조건을 말했을 때만 쓰고, 뒤에 calc_impact 로 영향을 확인한다.", SetConditionIn, ConditionOut, "store", "T13"),
+    _t("set_condition", Area.ATTENDANCE, "여행 진행 조건을 기록한다: 최소 인원(min_headcount), 필수 참석자(required_person, 예: '민수가 못 가면 안 가'). 사용자가 조건을 말했을 때만 쓴다. 조건 변경의 영향은 calc_impact 로 계산할 수 있다.", SetConditionIn, ConditionOut, "store", "T13"),
     _t("set_buffer_minutes", Area.ATTENDANCE, "처리 여유 시간 변경(기본 30분, trip_id로 여행별 설정, 실제 마감은 불변)", SetBufferIn, BufferOut, "store", "T15", exposed=False),
     _t("get_conditions", Area.ATTENDANCE, "여행에 걸린 진행 조건(최소 인원·필수 참석자)을 돌려준다. '체험 몇 명이어야 해?'처럼 조건을 물을 때 쓴다.", TripIdIn, ConditionOut, "store", "T12 T13"),
     # 결정 계산
@@ -558,17 +562,55 @@ TOOL_SPECS: List[ToolSpec] = [
     _t("send_card", Area.CHAT, "방에 예약 카드(기한·비용 요약)를 보낸다. 같은 카드는 다시 보내지 않는다. 사용자가 방에 공유해 달라고 했을 때만 쓴다. 카카오톡 발송이 아니라 서비스 안의 방 메시지다.", SendCardIn, ChatOut, "chat", "T05 T07 T12 T13 T14 T21"),
     _t("send_message", Area.CHAT, "방 또는 방 구성원에게 질문·알림 글을 보낸다(예: 민수에게 답을 앞당겨 달라고 요청). 같은 내용은 다시 보내지 않는다. 사용자가 보내 달라고 했을 때만 쓴다. 카카오톡 발송이 아니라 서비스 안의 방 메시지다.", SendMessageIn, ChatOut, "chat", "T05 T19 T21"),
     # 빌더용 추가: 컨텍스트·검색·초안
-    _t("get_context", Area.CHAT, "지금 시각(now, 심사용 테스트 시각이면 is_test_clock=참), 현재 사용자, 볼 수 있는 방 목록, 방별 여행·예약 목록을 돌려준다. 모든 질문에서 가장 먼저 부른다. 첫 호출에는 사용자를 알 수 없어 actor_id 에 자리표시 값을 넣고, 실제 사용자는 서버가 정해 응답의 actor 로 돌려준다. '오늘·내일' 같은 말은 이 now 기준으로 바꾼다.", Actor, ContextOut, "chat", "T26"),
+    _t("get_context", Area.CHAT, "현재 시각(now, 테스트 시각이면 is_test_clock=참)·사용자·볼 수 있는 방·방별 여행과 예약 목록을 반환한다. 상대 날짜('오늘·내일') 해석이나 방·예약 확인에 사용한다. 사용자는 서버가 정해 응답의 actor 로 돌려주므로 actor_id 에는 자리표시 값을 넣어도 된다.", Actor, ContextOut, "chat", "T26"),
     _t("list_room_members", Area.CHAT, "방 구성원 목록을 돌려준다. name_query 로 사람 이름('민수')을 사용자 id 로 바꿀 때 쓴다. 그 방 구성원만 조회할 수 있다.", ListRoomMembersIn, MembersOut, "chat", "T26"),
-    _t("search_reservations", Area.RESERVATION, "예약 이름으로 볼 수 있는 예약을 찾는다(예: '제주 숙소'). 같은 이름이 여럿이면 날짜·업체로 구분할 수 있게 후보를 모두 돌려준다. id 를 모를 때 다른 도구보다 먼저 쓴다.", SearchReservationsIn, ListReservationsOut, "store", "T10 T26"),
+    _t("search_reservations", Area.RESERVATION, "예약 이름으로 볼 수 있는 예약을 찾는다(예: '제주 숙소'). 같은 이름이 여럿이면 날짜·업체로 구분할 수 있게 후보를 모두 돌려준다. id 를 모를 때 쓴다.", SearchReservationsIn, ListReservationsOut, "store", "T10 T26"),
     _t("complete_draft", Area.RESERVATION, "보관 중인 초안의 빠진 항목을 사용자 답으로 채운다(출처: 사용자 답변). 무료 취소 기한은 answers 키 'policy.cancel.free_deadline'. 이미 확인한 판독값은 confirm_fields 로 기록한다. ready_to_save 가 참이어도 '저장할 수 있다'는 뜻일 뿐 저장 동의가 아니다. 저장은 사용자가 그 초안의 저장을 시킬 때만 save_reservation(draft_id) 로 한다. 이미 저장된 예약을 고칠 때는 correct_reservation 을 쓴다.", CompleteDraftIn, DraftOut, "store", "T03"),
     _t("list_drafts", Area.RESERVATION, "현재 사용자가 보완 중인 예약 초안 목록(draft_id·예약명·빠진 항목)을 돌려준다. 사용자의 말이 앞선 질문에 대한 답처럼 보일 때(예: '18시 전까지야') 어느 초안의 답인지 찾는 데 쓴다.", ListDraftsIn, DraftListOut, "store", "T03"),
     _t("discard_draft", Area.RESERVATION, "보관 중인 예약 초안을 버린다. 사용자가 잘못 읽힌 초안을 버려 달라고 할 때만 쓴다. 저장된 예약은 지우지 않는다.", DiscardDraftIn, DraftOut, "store", "T03"),
-    # 심사용 테스트 도구 (설명 첫머리에 [심사용 테스트 기능] 표기)
-    _t("test_set_clock", Area.EXTERNAL, "[심사용 테스트 기능] 테스트 시각을 바꾸고(at 을 비우면 실제 시각으로 복귀) 실행 시점이 된 대기 작업을 확인한다. 사용자가 시각 변경을 분명히 요청할 때만 쓴다.", TestSetClockIn, TestControlOut, "chat", "T19 T20"),
-    _t("test_reset", Area.EXTERNAL, "[심사용 테스트 기능] 시나리오 초기 상태로 되돌린다(4.1: 예약 4건, 5.x: 예약 5건, 5.1.3: 예약 6건). 등록한 예약·대기 작업이 모두 지워지므로 사용자가 초기화를 분명히 요청할 때만 쓴다.", TestResetIn, TestControlOut, "chat", "T19"),
-    _t("test_run_due_tasks", Area.EXTERNAL, "[심사용 테스트 기능] 실행 시점이 된 대기 작업을 지금 실행한다(같은 시각에 두 번 실행해도 알림은 한 번). 사용자가 요청할 때만 쓴다.", Actor, TestControlOut, "chat", "T19 T21"),
-    _t("test_inject_event", Area.EXTERNAL, "[심사용 테스트 기능] 외부 서비스에서 예약이 들어온 상황(연동 시뮬레이션)을 만든다. 예약은 '분류 대기'로 저장돼 본인에게만 보인다. 사용자가 요청할 때만 쓴다.", MockEventIn, ReservationOut, "chat", "T05 T06 T17"),
+    # 심사용 테스트 도구: 배포 서버에는 등록하지 않는다(exposed=False). 로컬 테스트의 핸들러 직접 호출에만 쓴다.
+    _t("test_set_clock", Area.EXTERNAL, "[심사용 테스트 기능] 테스트 시각을 바꾸고(at 을 비우면 실제 시각으로 복귀) 실행 시점이 된 대기 작업을 확인한다. 사용자가 시각 변경을 분명히 요청할 때만 쓴다.", TestSetClockIn, TestControlOut, "chat", "T19 T20", exposed=False),
+    _t("test_reset", Area.EXTERNAL, "[심사용 테스트 기능] 시나리오 초기 상태로 되돌린다(4.1: 예약 4건, 5.x: 예약 5건, 5.1.3: 예약 6건). 등록한 예약·대기 작업이 모두 지워지므로 사용자가 초기화를 분명히 요청할 때만 쓴다.", TestResetIn, TestControlOut, "chat", "T19", exposed=False),
+    _t("test_run_due_tasks", Area.EXTERNAL, "[심사용 테스트 기능] 실행 시점이 된 대기 작업을 지금 실행한다(같은 시각에 두 번 실행해도 알림은 한 번). 사용자가 요청할 때만 쓴다.", Actor, TestControlOut, "chat", "T19 T21", exposed=False),
+    _t("test_inject_event", Area.EXTERNAL, "[심사용 테스트 기능] 외부 서비스에서 예약이 들어온 상황(연동 시뮬레이션)을 만든다. 예약은 '분류 대기'로 저장돼 본인에게만 보인다. 사용자가 요청할 때만 쓴다.", MockEventIn, ReservationOut, "chat", "T05 T06 T17", exposed=False),
 ]
+
+# tools/list 의 title·annotations (핸들러가 실제로 하는 일 기준).
+# 이름: (title, readOnlyHint, destructiveHint)
+#  - extract_reservation 은 초안을 보관소에 저장하므로 읽기 전용이 아니다.
+#  - move_reservation·send_card·send_message 는 방 구성원에게 예약·메시지를 공개하므로 destructive.
+#  - discard_draft 는 초안을 삭제하므로 destructive. end_wait_task 는 상태·이력을 남기는 종료라 삭제가 아니다.
+_ANNOTATIONS: Dict[str, tuple] = {
+    "extract_reservation": ("예약 확인서 읽기(초안 보관)", False, False),
+    "save_reservation": ("예약 저장", False, False),
+    "correct_reservation": ("예약 정정", False, False),
+    "get_reservation": ("예약 상세 조회", True, False),
+    "list_reservations": ("예약 목록 조회", True, False),
+    "move_reservation": ("예약 관리 위치 이동", False, True),
+    "record_reservation_action": ("예약 처리 상황 기록", False, False),
+    "record_attendance": ("참석 응답 기록", False, False),
+    "get_attendance": ("참석 현황 조회", True, False),
+    "set_condition": ("진행 조건 설정", False, False),
+    "get_conditions": ("진행 조건 조회", True, False),
+    "calc_last_wait": ("결정 기한 계산", True, False),
+    "calc_cost": ("취소·변경 비용 계산", True, False),
+    "compare_options": ("선택지 비용 비교", True, False),
+    "calc_impact": ("참석·조건 영향 계산", True, False),
+    "calc_travel_feasibility": ("도착 가능성 계산", True, False),
+    "create_wait_task": ("대기 작업 등록", False, False),
+    "list_wait_tasks": ("대기 작업 목록 조회", True, False),
+    "end_wait_task": ("대기 작업 종료", False, False),
+    "send_card": ("방에 예약 카드 보내기", False, True),
+    "send_message": ("방·구성원에게 메시지 보내기", False, True),
+    "get_context": ("현재 시각·사용자·방 조회", True, False),
+    "list_room_members": ("방 구성원 조회", True, False),
+    "search_reservations": ("예약 이름 검색", True, False),
+    "complete_draft": ("예약 초안 보완", False, False),
+    "list_drafts": ("예약 초안 목록 조회", True, False),
+    "discard_draft": ("예약 초안 폐기", False, True),
+}
+for _spec in TOOL_SPECS:
+    if _spec.name in _ANNOTATIONS:
+        _spec.title, _spec.read_only, _spec.destructive = _ANNOTATIONS[_spec.name]
 
 TOOLS_BY_NAME: Dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}
