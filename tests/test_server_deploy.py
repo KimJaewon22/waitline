@@ -1,11 +1,14 @@
 """빌더 배포용 서버 진입점 (B-1 Host 보호, B-3 빈 DB 시드, R1 진단 도구, 스케줄러 잠금)."""
 import json
+import os
+import sqlite3
 
 import pytest
 from starlette.testclient import TestClient
 
 from contracts import clock, seed
 from mcp_server import debug_tool
+from mcp_server import server as server_mod
 from mcp_server.calc.data import get_data_source, set_data_source
 from mcp_server.server import _add_health_route, build_server, seed_if_empty
 from mcp_server.store import db, scheduler
@@ -131,3 +134,53 @@ def test_tick_is_serialized(monkeypatch):
     monkeypatch.setattr(scheduler, "_tick", lambda: seen.append(scheduler._tick_lock._is_owned()))
     scheduler.tick()
     assert seen == [True]
+
+
+# ---- R1 반려 대응: 빌더 실행 조건(플랫폼 PORT, 쓰기 불가 DB_PATH)에서도 8000 에서 뜬다 ----
+
+def test_listen_port_ignores_platform_port(monkeypatch):
+    monkeypatch.delenv("MCP_PORT", raising=False)
+    monkeypatch.setenv("PORT", "8080")  # 플랫폼이 넣어도 등록한 8000 에서 대기
+    assert server_mod.listen_port() == 8000
+    monkeypatch.setenv("MCP_PORT", "9001")
+    assert server_mod.listen_port() == 9001
+    monkeypatch.setenv("MCP_PORT", "abc")
+    assert server_mod.listen_port() == 8000
+
+
+def test_resolve_db_path_keeps_writable_path(tmp_path, monkeypatch):
+    wanted = tmp_path / "var" / "data.db"
+    monkeypatch.setenv("DB_PATH", str(wanted))
+    assert server_mod.resolve_db_path() == str(wanted)
+    conn = sqlite3.connect(wanted)
+    try:  # 확인용 테이블은 남지 않는다
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+    finally:
+        conn.close()
+
+
+def test_resolve_db_path_falls_back_when_unwritable(tmp_path, monkeypatch):
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x")  # 파일 아래에는 폴더를 만들 수 없다 → 쓰기 불가 DB_PATH
+    monkeypatch.setenv("DB_PATH", str(blocker / "data.db"))
+    monkeypatch.setattr(server_mod.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    expected = tmp_path / "tmp" / "waitline" / "data.db"
+    assert server_mod.resolve_db_path() == str(expected)
+    assert os.environ["DB_PATH"] == str(expected)  # init_db() 가 이 값을 읽는다
+    monkeypatch.setattr(db, "_path", db._path)  # 다른 테스트의 DB 경로를 되돌린다
+    db.init_db()
+    assert db._path == expected
+
+
+def test_resolve_db_path_survives_missing_tempdir(tmp_path, monkeypatch):
+    """임시 폴더가 하나도 없어 gettempdir() 가 예외를 내도 시작을 멈추지 않는다."""
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x")
+    monkeypatch.setenv("DB_PATH", str(blocker / "data.db"))
+
+    def no_tempdir():
+        raise FileNotFoundError("No usable temporary directory found")
+    monkeypatch.setattr(server_mod.tempfile, "gettempdir", no_tempdir)
+    shm = tmp_path / "shm" / "waitline" / "data.db"  # 실제 /dev/shm 대신
+    monkeypatch.setattr(server_mod, "SHM_DB_PATH", shm)
+    assert server_mod.resolve_db_path() == str(shm)
