@@ -34,7 +34,7 @@ def _task(task_id):
 
 
 def test_member_relays_reply_time_and_calc_sees_it(store_env):
-    """T12·T18: 창현이 "민수 답이 내일 11시로 늦어졌어"라고 전한다."""
+    """T12·T18: 총무가 "민수 답이 내일 11시로 늦어졌어"라고 전한다."""
     result = _minsu(seed.USER, at=_kst(12, 11, 11))
     assert result.ok and result.record.after["recorded_by"] == seed.USER and result.record.after["relayed"]
     minsu = next(a for a in result.attendances if a.user_id == seed.MINSU)
