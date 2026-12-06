@@ -80,6 +80,43 @@ def test_tool_call_logs_fingerprints_only(fresh_db, caplog):
     assert first["query"]["session"] == second["query"]["session"]
 
 
+def test_health_requests_summary(fresh_db):
+    """빌더에 로그 보기가 없어 /health?requests=1 로 요약을 읽는다. 원문 없이 지문·개수만."""
+    from mcp_server.server import _add_health_route
+    request_log.reset_summary()
+    seed_if_empty()
+    server = build_server(host="0.0.0.0", stateless_http=True, json_response=True)
+    _add_health_route(server)
+    with TestClient(server.streamable_http_app(), base_url="http://builder.example.com") as client:
+        plain = client.get("/health").json()
+        _call(client, CONVERSATION)
+        _call(client, CONVERSATION)
+        _call(client, "conv-other-0002")
+        res = client.get("/health?requests=1")
+    assert "requests" not in plain  # 기본 점검 응답은 그대로
+    text = res.text
+    for raw in (SECRET, CONVERSATION, USER_EMAIL, "민수한테"):
+        assert raw not in text
+    s = res.json()["requests"]
+    assert s["total_calls_since_start"] == 3 and s["kept"] == 3
+    assert s["distinct"]["header:x-conversation-id"] == 2
+    assert s["distinct"]["meta.conversationId"] == 2
+    assert "header:x-api-key" not in s["distinct"]  # 가린 값은 비교 대상에서 뺀다
+    first, second, other = s["recent"]
+    assert first["tool"] == "get_context"
+    assert first["values"]["header:x-conversation-id"] == second["values"]["header:x-conversation-id"]
+    assert first["values"]["header:x-conversation-id"] != other["values"]["header:x-conversation-id"]
+
+
+def test_summary_keeps_only_recent(monkeypatch):
+    request_log.reset_summary()
+    for i in range(request_log.RECENT_LIMIT + 5):
+        request_log._remember("get_context", {"headers": {"x-c": request_log.fingerprint(str(i))}})
+    s = request_log.summary()
+    assert s["kept"] == request_log.RECENT_LIMIT and s["total_calls_since_start"] == request_log.RECENT_LIMIT + 5
+    request_log.reset_summary()
+
+
 def test_request_log_can_be_turned_off(fresh_db, caplog, monkeypatch):
     monkeypatch.setenv(request_log.ENV_SWITCH, "0")
     seed_if_empty()

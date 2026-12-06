@@ -13,6 +13,9 @@ B-4·P0-4 결정용 진단이다(팀장 결정: 도구는 추가하지 않고 �
 
 남기지 않는 것: 도구 인자(사용자 대화·예약 내용), 응답.
 끄려면 REQUEST_LOG=0. mcp 패키지는 호출 시점에만 import 한다.
+
+빌더 화면에는 컨테이너 로그를 보는 곳이 없어서, 같은 내용을 최근 50건만 메모리에 두고
+GET /health?requests=1 로 요약을 읽는다(운영 주소는 빌더 API 키 필요). 여기에도 원문은 없다.
 """
 from __future__ import annotations
 
@@ -22,7 +25,13 @@ import logging
 import os
 import re
 import secrets
+import threading
+import time
+from collections import deque
+from datetime import datetime
 from typing import Any, Dict, Optional
+
+from contracts.clock import KST
 
 log = logging.getLogger("waitline.request")
 
@@ -107,14 +116,84 @@ def _current_request_context() -> Optional[Any]:
         return None
 
 
+RECENT_LIMIT = 50  # 요약에 보관하는 최근 호출 수 (메모리에만, 재시작하면 비워진다)
+
+_recent: "deque[Dict[str, Any]]" = deque(maxlen=RECENT_LIMIT)
+_recent_lock = threading.Lock()
+_total_calls = 0
+
+
+def _identity_values(entry: Dict[str, Any]) -> Dict[str, str]:
+    """비교 대상 값만 고른다: 지문이 된 헤더·세션·meta·query. 일반 헤더(원문)와 가린 값은 제외."""
+    out: Dict[str, str] = {}
+    for name, value in (entry.get("headers") or {}).items():
+        if isinstance(value, str) and value.startswith("#"):
+            out[f"header:{name}"] = value
+    if entry.get("mcp_session_id"):
+        out["mcp_session_id"] = entry["mcp_session_id"]
+
+    def walk(prefix: str, value: Any) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(f"{prefix}.{k}", v)
+        elif isinstance(value, list):
+            out[prefix] = fingerprint(value)
+        elif isinstance(value, str) and value.startswith("#"):
+            out[prefix] = value
+
+    walk("meta", entry.get("meta") or {})
+    walk("query", entry.get("query") or {})
+    return out
+
+
+def _remember(tool: str, entry: Dict[str, Any]) -> None:
+    global _total_calls
+    # 기록 시각은 실제 시각(테스트 시계 12/10 16:00 고정과 무관). 대화 구분을 시간순으로 보기 위함
+    # (clock.now() 는 고정 테스트 시각이라 쓰지 않는다)
+    item = {"at": datetime.fromtimestamp(time.time(), KST).isoformat(timespec="seconds"), "tool": tool,
+            "values": _identity_values(entry)}
+    with _recent_lock:
+        _total_calls += 1
+        _recent.append(item)
+
+
+def summary() -> Dict[str, Any]:
+    """GET /health?requests=1 에 붙는 요약. 원문 없이 지문·개수만 돌려준다.
+
+    distinct: 최근 호출에서 항목별 서로 다른 값 개수 (1이면 모든 호출이 같은 값 = 대화를 구분하지 못함)
+    recent: 최근 호출(오래된 것부터) 시각·도구·항목별 지문 — 같은 대화끼리 같은지, 새 대화에서 바뀌는지 비교
+    """
+    with _recent_lock:
+        recent = list(_recent)
+        total = _total_calls
+    distinct: Dict[str, int] = {}
+    for item in recent:
+        for key in item["values"]:
+            distinct[key] = 0
+    for key in distinct:
+        distinct[key] = len({item["values"].get(key) for item in recent if key in item["values"]})
+    return {"enabled": enabled(), "total_calls_since_start": total, "kept": len(recent),
+            "distinct": dict(sorted(distinct.items())), "recent": recent}
+
+
+def reset_summary() -> None:
+    """테스트용."""
+    global _total_calls
+    with _recent_lock:
+        _recent.clear()
+        _total_calls = 0
+
+
 def log_tool_call(tool: str) -> None:
-    """도구 호출 1건을 로그 한 줄로 남긴다. 실패해도 도구 실행은 막지 않는다."""
+    """도구 호출 1건을 로그 한 줄로 남기고 요약에 더한다. 실패해도 도구 실행은 막지 않는다."""
     if not enabled():
         return
     try:
         rc = _current_request_context()
         if rc is None:
             return
-        log.info("tool_call %s", json.dumps({"tool": tool, **collect(rc)}, ensure_ascii=False, sort_keys=True))
+        entry = collect(rc)
+        log.info("tool_call %s", json.dumps({"tool": tool, **entry}, ensure_ascii=False, sort_keys=True))
+        _remember(tool, entry)
     except Exception:  # 진단 로그 때문에 도구가 실패하면 안 된다
         log.debug("요청 정보 로그를 남기지 못했습니다", exc_info=True)
