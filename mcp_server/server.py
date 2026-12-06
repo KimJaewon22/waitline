@@ -24,6 +24,7 @@ from .builder_tools import HANDLERS as BUILDER, with_actor_override
 from .calc.tools import HANDLERS as CALC
 from .chat.tools import HANDLERS as CHAT
 from .extract.tools import HANDLERS as EXTRACT
+from . import request_log
 from .pending import placeholders
 from .store.tools import HANDLERS as STORE
 
@@ -81,6 +82,7 @@ def build_server(*, use_store: bool = True, **fastmcp_kwargs):
 
         def make(fn=fn, spec=spec):
             def tool(args):
+                request_log.log_tool_call(spec.name)  # 세션·사용자 정보 진단 로그(값은 지문만, 인자는 남기지 않음)
                 return fn(args)
             # from __future__ import annotations 가 켜져 있어 문자열 어노테이션은 FastMCP 가 풀지 못한다.
             # 모델 클래스를 직접 붙인다.

@@ -28,7 +28,7 @@ def _dt(month: int, day: int, hour: int, minute: int = 0) -> datetime:
 USER, JISU, MINSU, MOM, COLLEAGUE = "u_user", "u_jisu", "u_minsu", "u_mom", "u_colleague"
 
 USERS: List[User] = [
-    User(id=USER, name="창현"),
+    User(id=USER, name="총무"),  # 데모 사용자(심사위원 모두 이 사용자로 인식). 팀장 결정 B-4: 팀원 실명 대신 중립 이름
     User(id=JISU, name="지수"),
     User(id=MINSU, name="민수"),
     User(id=MOM, name="어머니"),
