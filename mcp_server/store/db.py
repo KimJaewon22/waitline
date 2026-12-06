@@ -62,6 +62,9 @@ def init_db(path: str = "data.db") -> None:
             draft_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, room_id TEXT, conversation_id TEXT,
             payload TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS saved_drafts (
+            draft_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, reservation_id TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS clock_state (
             id INTEGER PRIMARY KEY CHECK (id = 1), override_at TEXT
         );
@@ -100,7 +103,7 @@ def reset_to_seed() -> None:
     init_db(str(_path))
     with connect() as conn:
         for table in ("notifications", "notification_outbox", "wait_tasks", "action_records", "reservation_history",
-                      "reservations", "attendances", "conditions", "rooms", "users", "settings", "drafts"):
+                      "reservations", "attendances", "conditions", "rooms", "users", "settings", "drafts", "saved_drafts"):
             conn.execute(f"DELETE FROM {table}")
         for item in seed.USERS:
             conn.execute("INSERT INTO users VALUES (?, ?)", (item.id, item.model_dump_json()))

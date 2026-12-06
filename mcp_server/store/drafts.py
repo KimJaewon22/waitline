@@ -44,9 +44,13 @@ CREATE TABLE IF NOT EXISTS drafts (
     draft_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, room_id TEXT, conversation_id TEXT,
     payload TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS saved_drafts (
+    draft_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, reservation_id TEXT NOT NULL
+);
 """
 SCALAR_FIELDS = {"name", "vendor", "use_date", "use_end_date", "use_time", "party_size", "amount_krw",
                  "min_participants", "arrival_deadline", "external_ref"}
+_NOTE_LINE = re.compile(r"^\[확인 필요\] ([A-Za-z_][\w.]*):")  # extract 가 붙이는 '[확인 필요] 필드: 사유'
 _TIER_KEY = re.compile(r"^policy\.cancel\[(\d+)\]\.(deadline|fee_krw|fee_percent|note)$")
 _ADD_SUB = {"guaranteed_until", "extra_fee_krw", "requires_availability", "max_extra_persons"}
 
@@ -117,6 +121,21 @@ def load(conn, draft_id: str, actor_id: str) -> Optional[Draft]:
 
 def delete(conn, draft_id: str) -> None:
     conn.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
+
+def mark_saved(conn, draft_id: str, actor_id: str, reservation_id: str) -> None:
+    """초안을 예약으로 저장한 기록. 같은 초안을 다시 저장하면 이 기록으로 기존 예약을 돌려준다."""
+    ensure_schema(conn)
+    conn.execute("INSERT OR REPLACE INTO saved_drafts VALUES (?,?,?)", (draft_id, actor_id, reservation_id))
+
+
+def saved_reservation_id(conn, draft_id: str, actor_id: str) -> Optional[str]:
+    """이미 저장된 '내' 초안이면 예약 id. 없는 초안·남의 초안은 구분하지 않는다 (None)."""
+    ensure_schema(conn)
+    row = conn.execute("SELECT actor_id, reservation_id FROM saved_drafts WHERE draft_id=?", (draft_id,)).fetchone()
+    if row is None or row["actor_id"] != actor_id:
+        return None
+    return row["reservation_id"]
 
 
 def _record(tool, actor, ok, error=None, after=None, sources=None):
@@ -251,6 +270,21 @@ def _check_consistency(res: Reservation) -> None:
         raise AnswerError("종료일이 이용일보다 앞섭니다.")
 
 
+def _prune_resolved_notes(res: Reservation, missing: List[str], needs: List[str]) -> Reservation:
+    """보완으로 해결된 항목의 '[확인 필요] <필드>: 사유' 줄을 근거에서 지운다. 필드명이 없는 줄은 둔다."""
+    open_fields = list(missing) + list(needs)
+    lines = res.source.evidence.split("\n")
+    kept = []
+    for ln in lines:
+        m = _NOTE_LINE.match(ln)
+        if m and not any(f == m[1] or f.startswith(m[1] + ".") for f in open_fields):
+            continue
+        kept.append(ln)
+    if len(kept) == len(lines):
+        return res
+    return res.model_copy(update={"source": res.source.model_copy(update={"evidence": "\n".join(kept)})})
+
+
 def _recompute_missing(d: Draft, res: Reservation, touched: set, answers: Dict[str, Any]) -> List[str]:
     missing = list(d.missing)
     for key in answers:
@@ -282,6 +316,7 @@ def complete_draft(args: CompleteDraftIn) -> DraftOut:
             needs = [n for n in d.needs if n not in args.confirm_fields and n not in args.answers]
             if "policy.cancel" in needs and not res.policy.cancel:
                 needs.remove("policy.cancel")
+            res = _prune_resolved_notes(res, missing, needs)
             d.reservation, d.missing, d.needs = res, missing, needs
             conn.execute("UPDATE drafts SET payload=? WHERE draft_id=?",
                          (_dump(res, missing, needs, d.text_origin), d.draft_id))

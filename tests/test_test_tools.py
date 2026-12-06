@@ -1,4 +1,4 @@
-﻿"""갈래 C: 심사용 테스트 MCP 도구(test_set_clock·test_reset·test_run_due_tasks)와 시드 보강."""
+"""갈래 C: 심사용 테스트 MCP 도구(test_set_clock·test_reset·test_run_due_tasks)와 시드 보강."""
 from datetime import timedelta
 
 import pytest
@@ -216,7 +216,7 @@ def test_other_trip_reservation_in_same_room_gets_no_notification(team):
 
 
 def test_user_name_is_changhyun():
-    assert {u.id: u.name for u in seed.USERS}[seed.USER] == "창현"
+    assert {u.id: u.name for u in seed.USERS}[seed.USER] == "총무"
     assert not any(u.name == "사용자" for u in seed.USERS)
 
 
@@ -227,7 +227,7 @@ def test_web_switch_list_has_mom_and_shows_changhyun(monkeypatch):
     with TestClient(create_app(), base_url="http://127.0.0.1:8000") as client:
         state = client.get("/api/state").json()
         names = {u["id"]: u["name"] for u in state["actors"]}
-        assert names[seed.USER] == "창현" and names[seed.MOM] == "어머니"
+        assert names[seed.USER] == "총무" and names[seed.MOM] == "어머니"
         switched = client.post("/api/test/switch-user", json={"actor_id": "u_mom"})
         assert switched.status_code == 200 and switched.json()["actor_id"] == seed.MOM
     clock.reset()

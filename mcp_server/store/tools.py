@@ -108,6 +108,30 @@ def check_duplicate(args: CheckDuplicateIn) -> CheckDuplicateOut:
                                  record=_record("check_duplicate", args.actor_id, True))
 
 
+_FIELD_LABELS = {"name": "예약명", "use_date": "이용일", "use_end_date": "종료일", "amount_krw": "금액", "policy": "취소 규정"}
+
+
+def _strip_evidence(value):
+    """규정 비교에서 근거 문구(source·note)는 뺀다. 같은 답을 다르게 적었다고 다른 예약이 되지는 않는다."""
+    if isinstance(value, dict):
+        return {k: _strip_evidence(v) for k, v in value.items() if k not in ("source", "note")}
+    if isinstance(value, list):
+        return [_strip_evidence(v) for v in value]
+    return value
+
+
+def _content_diff(old: Reservation, incoming: Reservation) -> list[str]:
+    """같은 확인서(dedupe_key)인데 내용이 실제로 다른 항목. 위치·버전·근거 문구는 내용이 아니다."""
+    out = []
+    for name in _FIELD_LABELS:
+        a, b = getattr(old, name), getattr(incoming, name)
+        if name == "policy":
+            a, b = _strip_evidence(a.model_dump(mode="json")), _strip_evidence(b.model_dump(mode="json"))
+        if a != b:
+            out.append(name)
+    return out
+
+
 def save_reservation(args: SaveReservationIn) -> ReservationOut:
     if args.reservation is None:
         return _save_from_draft(args)
@@ -133,9 +157,14 @@ def save_reservation(args: SaveReservationIn) -> ReservationOut:
                 old = Reservation.model_validate_json(row[0])
                 if not _view(conn, args.actor_id, args.room_id, old):
                     return _error(ReservationOut, "save_reservation", args.actor_id)
-                if old.id != item.id or old.model_dump(exclude={"dedupe_key"}) != item.model_dump(exclude={"dedupe_key"}):
+                same = old.id == item.id and old.model_dump(exclude={"dedupe_key"}) == item.model_dump(exclude={"dedupe_key"})
+                if not same and (old.dedupe_key != key or _content_diff(old, item)):
+                    # 같은 id 인데 다른 확인서이거나, 같은 확인서인데 내용이 다르다: 덮어쓰지 않고 충돌로 알린다.
                     return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.CONFLICT)
+                # 같은 확인서를 다시 저장: 오류가 아니라 기존 예약을 돌려준다(덮어쓰지 않음).
+                # 옮겨졌거나 보완·수정돼 위치·버전·근거가 달라졌더라도 내용이 같으면 같은 예약이다.
                 return ReservationOut(reservation=old, deduplicated=True,
+                                      message="이미 등록된 예약이에요. 새로 만들지 않고 기존 예약을 그대로 보여드려요.",
                                       record=_record("save_reservation", args.actor_id, True))
             if args.expected_version not in (None, 0):
                 return _error(ReservationOut, "save_reservation", args.actor_id, ErrorCode.CONFLICT)
@@ -155,6 +184,14 @@ def _save_from_draft(args: SaveReservationIn) -> ReservationOut:
     try:
         with db.connect() as conn:
             d = drafts.load(conn, args.draft_id, args.actor_id)
+            if d is None:
+                # 이미 저장한 내 초안이면 오류 없이 그 예약을 돌려준다. 볼 수 없으면 존재를 드러내지 않는다 (T26)
+                rid = drafts.saved_reservation_id(conn, args.draft_id, args.actor_id)
+                saved = _reservation(conn, rid) if rid else None
+                if saved is not None and _view(conn, args.actor_id, args.room_id, saved):
+                    return ReservationOut(reservation=saved, deduplicated=True,
+                                          message="이미 등록된 예약이에요. 이 초안은 이미 저장돼 있어서 기존 예약을 그대로 보여드려요.",
+                                          record=_record(tool, args.actor_id, True))
         if d is None:  # 없는 초안과 남의 초안은 구분하지 않는다 (T26)
             return _error(ReservationOut, tool, args.actor_id)
         if not d.ready:
@@ -169,6 +206,8 @@ def _save_from_draft(args: SaveReservationIn) -> ReservationOut:
         if result.ok:
             with db.connect() as conn:
                 drafts.delete(conn, d.draft_id)
+                if result.reservation is not None:
+                    drafts.mark_saved(conn, d.draft_id, args.actor_id, result.reservation.id)
         return result
     except sqlite3.Error:
         return _error(ReservationOut, tool, args.actor_id, ErrorCode.TOOL_FAILURE)
@@ -262,6 +301,7 @@ def move_reservation(args: MoveLocationIn) -> ReservationOut:
             target = ManagedLocation(kind=LocationKind.ROOM, room_id=args.to_room_id) if args.to_room_id else ManagedLocation(kind=LocationKind.PERSONAL)
             if old.location == target:
                 return ReservationOut(reservation=old, deduplicated=True,
+                                      message="이미 그 위치에 있는 예약이에요. 그대로 두었어요.",
                                       record=_record("move_reservation", args.actor_id, True))
             trip_id = old.trip_id
             if old.location.kind == LocationKind.PERSONAL and args.to_room_id and trip_id is None:

@@ -90,7 +90,14 @@ def test_missing_then_complete_then_save_then_move_into_jeju_room(env):
     assert saved.ok and saved.reservation.location.kind == LocationKind.PERSONAL
     rid = saved.reservation.id
     assert listed() == []
-    assert save(out.draft_id).error_code == ErrorCode.PERMISSION_DENIED  # 저장되면 초안은 삭제
+    assert listed() == []  # 저장되면 초안은 삭제
+    again = save(out.draft_id)  # 같은 초안을 한 번 더 저장: 오류 없이 이미 있는 예약을 돌려준다
+    assert again.ok and again.deduplicated and again.reservation.id == rid
+    assert "이미 등록된 예약" in again.message
+    assert len(tools.list_reservations(ListReservationsIn(actor_id=U)).reservations) == 5  # 중복 생성 없음
+    # T26: 남의 초안·없는 초안은 존재를 드러내지 않는다
+    assert save(out.draft_id, actor=seed.JISU).error_code == ErrorCode.PERMISSION_DENIED
+    assert save("DRF-없는초안").error_code == ErrorCode.PERMISSION_DENIED
 
     moved = tools.move_reservation(MoveLocationIn(actor_id=U, reservation_id=rid, to_room_id="G01"))
     assert moved.ok and moved.reservation.trip_id == seed.TRIP_JEJU
@@ -208,3 +215,37 @@ def test_move_personal_to_room_with_several_trips_asks_which(env):
     ok = tools.move_reservation(MoveLocationIn(actor_id=U, reservation_id=saved.reservation.id,
                                                to_room_id="G01", trip_id="TRIP_OTHER"))
     assert ok.ok and ok.reservation.trip_id == "TRIP_OTHER"
+
+
+def test_resolved_note_lines_are_removed_after_completion(env):
+    out = extract()
+    assert "[확인 필요] policy.cancel" in out.reservation_draft.source.evidence
+    done = complete(out.draft_id, {"policy.cancel.free_deadline": FREE})
+    assert done.ok and "[확인 필요]" not in done.reservation_draft.source.evidence
+    assert "[확인 필요]" not in save(out.draft_id).reservation.source.evidence  # 저장된 예약에도 남지 않는다
+
+
+def test_resave_same_confirmation_after_move_returns_existing_but_conflict_and_t26_hold(env):
+    out = extract()
+    complete(out.draft_id, {"policy.cancel.free_deadline": FREE})
+    rid = save(out.draft_id).reservation.id
+    assert tools.move_reservation(MoveLocationIn(actor_id=U, reservation_id=rid, to_room_id="G01")).ok
+
+    # 같은 확인서를 새 초안으로 다시 보완·저장: 이미 제주방으로 옮겨졌어도 오류 없이 기존 예약을 돌려준다
+    again = extract()
+    complete(again.draft_id, {"policy.cancel.free_deadline": FREE}, evidence="12/10 18시까지 무료라고 했어요")
+    saved = save(again.draft_id)
+    assert saved.ok and saved.deduplicated and saved.reservation.id == rid
+    assert saved.reservation.location.room_id == "G01" and "이미 등록된 예약" in saved.message
+
+    # 내용이 실제로 다르면 덮어쓰지 않고 지금처럼 CONFLICT
+    changed = saved.reservation.model_copy(update={"amount_krw": (saved.reservation.amount_krw or 0) + 1})
+    conflict = tools.save_reservation(SaveReservationIn(actor_id=U, room_id="G01", reservation=changed))
+    assert not conflict.ok and conflict.error_code == ErrorCode.CONFLICT
+
+    # T26: 요청자가 볼 수 없는 기존 예약이면 존재를 드러내지 않고 PERMISSION_DENIED (제주방 구성원이 아닌 사용자)
+    outsider = seed.COLLEAGUE
+    blocked = tools.save_reservation(SaveReservationIn(
+        actor_id=outsider, reservation=saved.reservation.model_copy(update={"owner_id": outsider,
+                                                                            "location": out.reservation_draft.location})))
+    assert not blocked.ok and blocked.error_code == ErrorCode.PERMISSION_DENIED
