@@ -24,6 +24,7 @@ from .builder_tools import HANDLERS as BUILDER, with_actor_override
 from .calc.tools import HANDLERS as CALC
 from .chat.tools import HANDLERS as CHAT
 from .extract.tools import HANDLERS as EXTRACT
+from . import request_log
 from .pending import placeholders
 from .store.tools import HANDLERS as STORE
 
@@ -81,6 +82,7 @@ def build_server(*, use_store: bool = True, **fastmcp_kwargs):
 
         def make(fn=fn, spec=spec):
             def tool(args):
+                request_log.log_tool_call(spec.name)  # 세션·사용자 정보 진단 로그(값은 지문만, 인자는 남기지 않음)
                 return fn(args)
             # from __future__ import annotations 가 켜져 있어 문자열 어노테이션은 FastMCP 가 풀지 못한다.
             # 모델 클래스를 직접 붙인다.
@@ -215,18 +217,24 @@ def serve() -> None:
 
 
 def _add_health_route(server) -> None:
-    """GET /health: 컨테이너·DB 상태 확인용 (심사 기간 일일 점검). 비밀값은 내보내지 않는다."""
+    """GET /health: 컨테이너·DB 상태 확인용 (심사 기간 일일 점검). 비밀값은 내보내지 않는다.
+
+    ?requests=1 이면 최근 도구 호출의 세션·사용자 정보 요약(request_log.summary)을 붙인다.
+    """
     from starlette.responses import JSONResponse
     from contracts import clock
     from .store import db
 
     @server.custom_route("/health", methods=["GET"])
-    async def health(_request):
+    async def health(request):
         try:
             counts = db.counts()
         except Exception:  # DB 를 못 읽어도 응답은 한다
             return JSONResponse({"ok": False, "error": "db"}, status_code=503)
-        return JSONResponse({"ok": True, "now": clock.now().isoformat(), **counts})
+        body = {"ok": True, "now": clock.now().isoformat(), **counts}
+        if request.query_params.get("requests") == "1":  # B-4·P0-4 진단 요약 (지문·개수만, 원문 없음)
+            body["requests"] = request_log.summary()
+        return JSONResponse(body)
 
 
 if __name__ == "__main__":
