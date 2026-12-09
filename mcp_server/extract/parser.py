@@ -293,6 +293,13 @@ def _parse_cancel(doc: _Doc, p: Parsed) -> Tuple[List[dict], bool]:
         if not (sec == "cancel" or "취소" in ln):
             continue
         if not (find_dates(ln) or _is_unreadable(ln) or _has_relative(ln)):
+            if "무료" in ln and not re.search(r"불가|없음|안\s*됨", ln):
+                # '무료 취소 18:00 전까지'처럼 무료 구간이 적혀 있는데 날짜가 빠졌다(가림 표시 없이 옮겨 적은 경우 등).
+                # 제목 줄로 보고 건너뛰면 무료 구간이 조용히 사라지므로 확인 필요로 남긴다.
+                seen_cancel = True
+                p.miss("policy.cancel", f"무료 취소 기한 날짜를 찾지 못함: {ln}")
+                p.evidence["policy.cancel"] = (p.evidence.get("policy.cancel", "") + " / " + ln).strip(" /")
+                complete = False
             continue  # '| 취소 시점 | 수수료 |' 같은 제목 줄, '이후 취소: 환불 불가' 같은 기한 없는 안내
         key = _norm(ln)
         if key in done:
@@ -336,6 +343,10 @@ def _parse_cancel(doc: _Doc, p: Parsed) -> Tuple[List[dict], bool]:
         complete = False
     tiers = list({(t["deadline"], t["fee_krw"]): t for t in tiers}.values())
     tiers.sort(key=lambda t: t["deadline"])
+    if tiers and tiers[0]["fee_krw"] > 0 and re.match(r"\s*이후", tiers[0]["note"]):
+        # '이후 수수료 ~ 전까지 N원'이 첫 구간이면, 그 앞(보통 무료 취소) 구간이 확인서에서 빠진 것이다.
+        p.miss("policy.cancel", f"'이후' 구간 앞의 구간(무료 취소 등)이 없음: {tiers[0]['note']}")
+        complete = False
     return tiers, complete and bool(tiers)
 
 
