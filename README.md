@@ -1,9 +1,38 @@
-# be-xx-agent
+# 미룸선
 
-일행의 참석 응답을 기다리는 동안, 예약의 취소·변경 기한을 계산해 "기다려도 되는 마지막 시점"을 알려주는 에이전트. (AI 에이전트 공모전 출품작)
+**일행의 답을 언제까지 기다려도 될까요?** 미룸선은 예약의 취소·변경 기한을 계산해 "기다려도 되는 마지막 시점"을 알려 주는 에이전트입니다.
 
-원칙: 날짜·금액 계산, 권한 검사, 저장은 코드(MCP 도구)가 하고, LLM은 의도 파악과 도구 선택만 한다.
-모든 시간은 Asia/Seoul(KST). `datetime.now()` 직접 호출 금지 → `contracts.clock.now()` 사용.
+2026 비 마이 에이전트(Be My Agent) 공모전 출품작 · 4인 팀
+
+[![CI](https://github.com/KimJaewon22/waitline/actions/workflows/ci.yml/badge.svg)](https://github.com/KimJaewon22/waitline/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0B2A3B)
+![MCP](https://img.shields.io/badge/MCP-0B2A3B)
+![FastAPI](https://img.shields.io/badge/FastAPI-0B2A3B)
+
+![제주 숙소의 무료 취소 기한과 취소 수수료를 묻자, 지금 취소하면 0원이고 내일 취소하면 30,000원이라고 답하는 채팅 화면](docs/mirumseon-chat.png)
+
+<sub>로컬 시연 화면입니다. 예약은 모두 가상 데이터이고, 이 화면은 AI를 연결하지 않은 상태입니다.</sub>
+
+## 무엇을 해 주나요
+
+- **마지막 시점:** 취소, 인원 추가, 예약 유지마다 언제까지 정해야 하는지 계산합니다.
+- **비용 비교:** 지금 취소할 때, 내일 취소할 때, 인원을 바꿀 때의 금액을 나란히 보여 줍니다.
+- **일행 확인:** 아직 답하지 않은 사람에게 참석 여부를 물어볼 수 있습니다.
+
+## 틀리면 안 되는 일은 코드가 합니다
+
+| LLM | 코드(MCP 도구) |
+|---|---|
+| 사용자가 무엇을 원하는지 파악 | 날짜와 금액 계산 |
+| 어떤 도구를 쓸지 선택 | 권한 검사, 예약 저장 |
+
+공모전 플랫폼의 안전성 검수에서 진단용·시험용 도구가 노출됐다는 지적을 받아 배포 대상에서 뺐습니다. 목록에 다시 나타나거나 이름으로 호출되면 [자동 테스트](tests/test_builder_tools_list.py)가 실패합니다.
+
+---
+
+# 개발 안내
+
+모든 시간은 Asia/Seoul(KST)입니다. `datetime.now()`를 직접 호출하지 않고 `contracts.clock.now()`를 씁니다.
 
 ## Python 설치 (3.11 이상 필수)
 `.python-version` 과 `pyproject.toml`(`requires-python >=3.11`)에 명시되어 있다.
