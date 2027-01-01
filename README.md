@@ -4,6 +4,8 @@
 
 2026 비 마이 에이전트(Be My Agent) 공모전 출품작 · 4인 팀
 
+팀장 [김재원](https://github.com/KimJaewon22)이 맡은 일: [기한·비용 계산](https://github.com/KimJaewon22/waitline/pull/3), [팀 공통 데이터 형식](https://github.com/KimJaewon22/waitline/pull/13), [안전성 검수 반려 대응](https://github.com/KimJaewon22/waitline/pull/21)
+
 [![CI](https://github.com/KimJaewon22/waitline/actions/workflows/ci.yml/badge.svg)](https://github.com/KimJaewon22/waitline/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0B2A3B)
 ![MCP](https://img.shields.io/badge/MCP-0B2A3B)
